@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Roundtable</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="icons/icon48.png" width="28" height="28" alt="">
+      <div class="brand">
+        <div class="name">Roundtable</div>
+        <div class="sub">Browser bridge <span id="version"></span></div>
+      </div>
+      <button id="refresh" class="icon-btn" title="Check again" aria-label="Check again">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </header>
+
+    <section id="main" class="card">
+      <div class="status-row">
+        <span id="dot" class="dot"></span>
+        <div>
+          <div id="headline" class="headline">Checking…</div>
+          <div id="detail" class="detail"></div>
+        </div>
+      </div>
+      <div id="actions" class="actions"></div>
+    </section>
+
+    <div class="label">AI accounts</div>
+    <section id="sites" class="list"></section>
+    <p class="hint">“Ready” means the chat box is showing. If a site asks you to sign in, do that once in its tab.</p>
+
+    <details id="settings">
+      <summary>Settings</summary>
+      <div class="field">
+        <div class="field-label">Extension ID</div>
+        <div class="id-row"><code id="extId"></code><button id="copyId" class="ghost small">Copy</button></div>
+        <div class="field-hint">Your Roundtable page in Framer must use this ID (the Extension ID field on the Roundtable component).</div>
+      </div>
+      <div class="field">
+        <div class="field-label">Roundtable addresses allowed</div>
+        <div id="defaults" class="field-hint"></div>
+        <textarea id="origins" placeholder="https://another-address.example"></textarea>
+        <div class="field-hint">Extra addresses, one per line. Only these pages can send messages through your AI accounts.</div>
+        <div class="row"><button id="save" class="primary small">Save</button><span id="saved" class="saved"></span></div>
+      </div>
+    </details>
+  </div>
+  <script src="options.js"></script>
+</body>
+</html>

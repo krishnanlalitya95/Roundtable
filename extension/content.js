@@ -1,0 +1,628 @@
+// Runs inside chatgpt.com, claude.ai, gemini.google.com and muse.ai.
+// It only acts when the extension's own background worker asks it to.
+(() => {
+  if (window.__airtLoaded) return;
+  window.__airtLoaded = true;
+
+  const providerId = airtProviderForHost(location.hostname);
+  if (!providerId) return;
+  const P = AIRT_PROVIDERS[providerId];
+  let busy = false;
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function visible(el) {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function first(selectors, { mustBeVisible = true } = {}) {
+    for (const s of selectors || []) {
+      let all = [];
+      try {
+        all = Array.from(document.querySelectorAll(s));
+      } catch (e) {
+        continue;
+      }
+      const hit = mustBeVisible ? all.find(visible) : all[0];
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function allOf(selectors) {
+    for (const s of selectors || []) {
+      try {
+        const all = document.querySelectorAll(s);
+        if (all.length) return Array.from(all);
+      } catch (e) {}
+    }
+    return [];
+  }
+
+  function responses() {
+    return allOf(P.responses);
+  }
+
+  function turnCount() {
+    return allOf(P.responseTurns).length;
+  }
+
+  let currentPrompt = "";
+
+  // Fallback for sites without known reply markup: the text that appears on
+  // the page after the last copy of the message we sent.
+  function textAfterPrompt() {
+    if (!currentPrompt) return "";
+    const main = document.querySelector("main") || document.body;
+    const page = main.innerText || "";
+    const probe = currentPrompt.trim().split("\n").pop().slice(-60);
+    const at = probe ? page.lastIndexOf(probe) : -1;
+    if (at < 0) return "";
+    const composer = first(P.input);
+    let tail = page.slice(at + probe.length).trim();
+    const draft = composer ? (composer.innerText || composer.value || "").trim() : "";
+    if (draft && tail.endsWith(draft)) tail = tail.slice(0, -draft.length).trim();
+    return tail;
+  }
+
+  function lastResponseText() {
+    const all = responses();
+    if (!all.length) return P.textFallback ? textAfterPrompt() : "";
+    return (all[all.length - 1].innerText || "").trim();
+  }
+
+  function responseCount() {
+    const n = responses().length;
+    return n || (P.textFallback && textAfterPrompt() ? 1 : 0);
+  }
+
+  function isGenerating() {
+    if (P.streaming && document.querySelector(P.streaming)) return true;
+    return !!first(P.stop);
+  }
+
+  async function waitFor(fn, timeoutMs, stepMs = 250) {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const v = fn();
+      if (v) return v;
+      await sleep(stepMs);
+    }
+    return null;
+  }
+
+  function report(type, data) {
+    try {
+      chrome.runtime.sendMessage({ type, provider: providerId, ...data });
+    } catch (e) {
+      /* extension reloaded; nothing to do */
+    }
+  }
+
+  function pressEscape() {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+  }
+
+  function openMenuItems() {
+    const items = [];
+    for (const s of AIRT_MENU_ITEMS) document.querySelectorAll(s).forEach((el) => visible(el) && items.push(el));
+    // Menus that use plain buttons inside a popup layer.
+    document
+      .querySelectorAll("[role='menu'] button, [role='listbox'] button, .cdk-overlay-container button, [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [role='button']")
+      .forEach((el) => visible(el) && !items.includes(el) && items.push(el));
+    return items;
+  }
+
+  function bestMatch(items, labels) {
+    for (const label of labels) {
+      const want = label.toLowerCase();
+      const hits = items
+        .filter((el) => (el.innerText || el.getAttribute("aria-label") || "").toLowerCase().includes(want))
+        .sort((a, b) => (a.innerText || "").length - (b.innerText || "").length);
+      if (hits.length) return hits[0];
+    }
+    return null;
+  }
+
+  async function selectModel(label) {
+    const want = label.trim().toLowerCase();
+    const button = await waitFor(() => first(P.modelButton), 4000);
+    if (!button) return "Couldn’t find the model menu, so the current model was used.";
+    if ((button.innerText || "").toLowerCase().includes(want)) return null;
+    button.click();
+    await sleep(700);
+    const match = bestMatch(openMenuItems(), [label.trim()]);
+    if (!match) {
+      pressEscape();
+      return `No “${label}” option in the model menu, so the current model was used.`;
+    }
+    match.click();
+    await sleep(600);
+    return null;
+  }
+
+  // ---------- Modes: turn on the site's own image, video or canvas tool ----------
+
+  const MODE_WORD = { image: "image", video: "video", gif: "GIF", build: "Canvas" };
+
+  async function selectTool(mode) {
+    const labels = (P.tools && P.tools[mode]) || [];
+    if (!labels.length) return null;
+    const toolsButton = first(P.toolsButton);
+    if (toolsButton) {
+      toolsButton.click();
+      await sleep(700);
+      const match = bestMatch(openMenuItems(), labels);
+      if (match) {
+        match.click();
+        await sleep(700);
+        return null;
+      }
+      pressEscape();
+      await sleep(200);
+    }
+    const side = (P.sideTools && P.sideTools[mode]) || [];
+    if (side.length) {
+      const candidates = Array.from(document.querySelectorAll("a, button, [role='button']")).filter(visible);
+      const match = bestMatch(candidates, side);
+      if (match) {
+        match.click();
+        await sleep(1500);
+        return null;
+      }
+    }
+    return `Couldn’t find ${P.name}’s ${MODE_WORD[mode] || mode} button, so the request was made in words instead.`;
+  }
+
+  // ---------- Attachments ----------
+
+  async function toFile(f) {
+    const blob = await (await fetch(f.data)).blob();
+    return new File([blob], f.name || "file", { type: f.type || blob.type || "application/octet-stream", lastModified: Date.now() });
+  }
+
+  function composerBox(input) {
+    return input.closest("form") || input.closest("fieldset") || input.closest("[class*='composer' i]") || input.parentElement?.parentElement?.parentElement || document.body;
+  }
+
+  function snapshot(box) {
+    return {
+      nodes: box.querySelectorAll("*").length,
+      imgs: box.querySelectorAll("img").length,
+      text: box.innerText || "",
+    };
+  }
+
+  function attached(box, before, names) {
+    const now = snapshot(box);
+    if (names.some((n) => n && now.text.includes(n) && !before.text.includes(n))) return true;
+    if (now.imgs > before.imgs) return true;
+    if (now.nodes - before.nodes >= 4) return true;
+    return !!first(P.uploading);
+  }
+
+  function dispatchFiles(method, files, input, box) {
+    const dt = new DataTransfer();
+    files.forEach((f) => dt.items.add(f));
+    if (method === "input") {
+      const fileInput = first(P.fileInput, { mustBeVisible: false });
+      if (!fileInput) return false;
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }
+    if (method === "paste") {
+      input.focus();
+      input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      return true;
+    }
+    if (method === "drop") {
+      for (const target of [input, box]) {
+        for (const type of ["dragenter", "dragover", "drop"]) {
+          target.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  async function attachFiles(list) {
+    const files = [];
+    for (const f of list) files.push(await toFile(f));
+    const input = await waitFor(() => first(P.input), 15000);
+    if (!input) throw new Error("Couldn’t find the message box. Are you signed in on this site?");
+    const box = composerBox(input);
+    const names = files.map((f) => f.name);
+    for (const method of P.attachOrder || ["input", "paste", "drop"]) {
+      const before = snapshot(box);
+      let ok = false;
+      try {
+        ok = dispatchFiles(method, files, input, box);
+      } catch (e) {
+        ok = false;
+      }
+      if (!ok) continue;
+      const seen = await waitFor(() => attached(box, before, names), 5000, 250);
+      if (!seen) continue;
+      // Wait for uploads to finish before sending.
+      await sleep(800);
+      await waitFor(() => !first(P.uploading), 120000, 500);
+      await sleep(600);
+      return null;
+    }
+    throw new Error(`Couldn’t attach your file${files.length > 1 ? "s" : ""} on ${P.name}, so nothing was sent there.`);
+  }
+
+  // ---------- Typing and sending ----------
+
+  async function typePrompt(text) {
+    const input = await waitFor(() => first(P.input), 15000);
+    if (!input) throw new Error("Couldn’t find the message box. Are you signed in on this site?");
+    input.focus();
+
+    if (input.tagName === "TEXTAREA") {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+      setter.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return input;
+    }
+
+    // Clear anything already typed, then paste (keeps line breaks in rich editors).
+    // Attachments sit outside the text editor, so clearing the text leaves them.
+    document.execCommand("selectAll", false);
+    document.execCommand("delete", false);
+    const dt = new DataTransfer();
+    dt.setData("text/plain", text);
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    await sleep(300);
+
+    const probe = text.trim().slice(0, 20);
+    if (!(input.innerText || "").includes(probe)) {
+      document.execCommand("insertText", false, text);
+      await sleep(200);
+    }
+    if (!(input.innerText || "").trim()) throw new Error("Couldn’t type into the message box.");
+    return input;
+  }
+
+  async function clickSend(input, waitMs) {
+    const button = await waitFor(() => {
+      const b = first(P.send);
+      return b && !b.disabled && b.getAttribute("aria-disabled") !== "true" ? b : null;
+    }, waitMs || 5000);
+    if (button) {
+      button.click();
+      return;
+    }
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+  }
+
+  // ---------- Pictures, videos and files in a reply ----------
+
+  function bytesToDataUrl(buf, type) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return "data:" + (type || "application/octet-stream") + ";base64," + btoa(bin);
+  }
+
+  const MAX_MEDIA_BYTES = 12 * 1024 * 1024;
+
+  async function grab(url) {
+    if (!url) return null;
+    if (url.startsWith("data:")) return url.length < MAX_MEDIA_BYTES * 1.4 ? url : null;
+    try {
+      const res = await fetch(url, { credentials: "include" });
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > MAX_MEDIA_BYTES) return null;
+        return bytesToDataUrl(await blob.arrayBuffer(), blob.type);
+      }
+    } catch (e) {}
+    // Cross-site picture: ask the extension, which may read the hosts listed in providers.js.
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "fetchMedia", url });
+      return res && res.data ? res.data : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function lastTurn() {
+    const turns = allOf(P.responseTurns);
+    if (turns.length) return turns[turns.length - 1];
+    const r = responses();
+    return r.length ? r[r.length - 1] : null;
+  }
+
+  function mediaIn(turn) {
+    if (!turn) return [];
+    const found = [];
+    const seen = new Set();
+    turn.querySelectorAll("img").forEach((img) => {
+      const src = img.currentSrc || img.src;
+      if (!src || seen.has(src) || src.startsWith("data:image/svg")) return;
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (w < 120 && h < 120) return; // icons and avatars
+      seen.add(src);
+      found.push({ kind: /\.gif(\?|$)/i.test(src) ? "gif" : "image", url: src, alt: img.alt || "" });
+    });
+    turn.querySelectorAll("video").forEach((v) => {
+      const src = v.currentSrc || v.src || (v.querySelector("source") || {}).src || "";
+      if (seen.has(src)) return;
+      seen.add(src);
+      found.push({ kind: "video", url: src, alt: "" });
+    });
+    turn.querySelectorAll("a[href]").forEach((a) => {
+      const href = a.href;
+      if (seen.has(href)) return;
+      if (a.hasAttribute("download") || /\.(gif|mp4|webm|mov|png|jpe?g|webp|zip|pdf)(\?|$)/i.test(href)) {
+        seen.add(href);
+        const m = href.match(/\.(gif|mp4|webm|mov)(\?|$)/i);
+        found.push({ kind: m ? (m[1].toLowerCase() === "gif" ? "gif" : "video") : "file", url: href, alt: (a.innerText || "").trim().slice(0, 80) });
+      }
+    });
+    return found;
+  }
+
+  async function packMedia(list) {
+    const out = [];
+    let images = 0;
+    for (const m of list.slice(0, 12)) {
+      const item = { kind: m.kind, name: m.alt || "", url: /^https:\/\//.test(m.url) ? m.url : "" };
+      if ((m.kind === "image" || m.kind === "gif") && images < 6) {
+        const data = await grab(m.url);
+        if (data) {
+          item.data = data;
+          images += 1;
+        }
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
+  // ---------- Sending a message ----------
+
+  async function run({ jobId, prompt, model, mode, files }) {
+    if (busy) {
+      report("error", { jobId, error: `${P.name} is still answering the last message.` });
+      return;
+    }
+    busy = true;
+    const warnings = [];
+    const warn = () => (warnings.length ? warnings.join(" ") : undefined);
+    try {
+      report("progress", { jobId, status: "starting", text: "" });
+
+      // Wait for the page to be ready (signed-in composer present).
+      await waitFor(() => first(P.input), 20000);
+
+      if (model && model.toLowerCase() !== "auto") {
+        const w = await selectModel(model);
+        if (w) warnings.push(w);
+      }
+      if (mode && mode !== "chat") {
+        const w = await selectTool(mode);
+        if (w) warnings.push(w);
+        await waitFor(() => first(P.input), 10000);
+      }
+      if (Array.isArray(files) && files.length) {
+        report("progress", { jobId, status: "attaching", text: "", warning: warn() });
+        await attachFiles(files);
+      }
+
+      currentPrompt = "";
+      const countBefore = responses().length;
+      const turnsBefore = turnCount();
+      const textBefore = lastResponseText();
+
+      const input = await typePrompt(prompt);
+      await clickSend(input, files && files.length ? 60000 : 5000);
+      currentPrompt = prompt;
+      report("progress", { jobId, status: "sent", text: "", warning: warn() });
+
+      const started = await waitFor(
+        () =>
+          responseCount() > countBefore ||
+          turnCount() > turnsBefore ||
+          (lastResponseText() && lastResponseText() !== textBefore) ||
+          isGenerating(),
+        files && files.length ? 180000 : 90000,
+        500
+      );
+      if (!started) throw new Error("No reply appeared in time.");
+
+      const slowMedia = mode === "video" || mode === "gif";
+      const wantsMedia = slowMedia || mode === "image";
+      let lastSig = "";
+      let lastText = "";
+      let stableTicks = 0;
+      let emptyTicks = 0;
+      const deadline = Date.now() + (slowMedia ? 20 : 15) * 60 * 1000;
+      while (Date.now() < deadline) {
+        await sleep(1000);
+        const fresh = responseCount() > countBefore || turnCount() > turnsBefore;
+        const t = fresh ? lastResponseText() : "";
+        const media = fresh ? mediaIn(lastTurn()) : [];
+        const sig = t + "|" + media.map((m) => m.url).join(",");
+        if (sig !== lastSig) {
+          lastSig = sig;
+          stableTicks = 0;
+          if (t !== lastText) {
+            lastText = t;
+            report("progress", { jobId, status: "writing", text: t, warning: warn() });
+          }
+          continue;
+        }
+        if (!t && !media.length && !isGenerating()) {
+          emptyTicks += 1;
+          if (emptyTicks >= (slowMedia ? 600 : 180)) break;
+          continue;
+        }
+        emptyTicks = 0;
+        if (isGenerating()) continue;
+        stableTicks += 1;
+        const need = wantsMedia && !media.length ? (slowMedia ? 300 : 20) : wantsMedia ? 4 : 3;
+        if (stableTicks >= need) break;
+      }
+
+      const raw = mediaIn(lastTurn());
+      if (wantsMedia && !raw.length) warnings.push(`No ${MODE_WORD[mode] || "file"} came back yet. Open the chat on ${P.name} to check.`);
+      const media = raw.length ? await packMedia(raw) : [];
+      report("done", { jobId, text: lastText, warning: warn(), media, chatUrl: location.href });
+    } catch (e) {
+      report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+    } finally {
+      busy = false;
+    }
+  }
+
+  // ---------- Past chats ----------
+
+  function historyLinks() {
+    const H = P.history || {};
+    const re = new RegExp(H.pattern || "^$");
+    const out = [];
+    const seen = new Set();
+    for (const s of H.links || []) {
+      let nodes = [];
+      try {
+        nodes = document.querySelectorAll(s);
+      } catch (e) {
+        continue;
+      }
+      nodes.forEach((a) => {
+        let url;
+        try {
+          url = new URL(a.getAttribute("href"), location.origin);
+        } catch (e) {
+          return;
+        }
+        if (url.host !== location.host || !re.test(url.pathname)) return;
+        const key = url.pathname;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const title = ((a.innerText || "").trim().split("\n")[0] || a.getAttribute("aria-label") || a.title || "Untitled chat").slice(0, 140);
+        out.push({ title, url: url.origin + url.pathname });
+      });
+    }
+    return out;
+  }
+
+  async function listChats(limit) {
+    const max = Math.min(Math.max(limit || 30, 1), 100);
+    let items = await waitFor(() => {
+      const l = historyLinks();
+      return l.length ? l : null;
+    }, 8000, 400);
+    if (!items) {
+      // The sidebar may be closed: try opening it once.
+      const opener = first([
+        "button[aria-label*='Open sidebar' i]",
+        "button[aria-label*='Main menu' i]",
+        "button[data-test-id='side-nav-menu-button']",
+        "button[aria-label*='Expand' i][aria-label*='menu' i]",
+        "button[aria-label*='sidebar' i]"
+      ]);
+      if (opener) {
+        opener.click();
+        await sleep(1200);
+      }
+      items = await waitFor(() => {
+        const l = historyLinks();
+        return l.length ? l : null;
+      }, 8000, 400);
+    }
+    if (!items) return { items: [], note: `Couldn’t find a list of chats on ${P.name}. Check that you’re signed in.` };
+    // Scroll the list to load older chats.
+    const scroller = first((P.history && P.history.scroll) || []);
+    for (let i = 0; i < 8 && items.length < max && scroller; i++) {
+      scroller.scrollTop = scroller.scrollHeight;
+      await sleep(900);
+      const more = historyLinks();
+      if (more.length <= items.length) break;
+      items = more;
+    }
+    return { items: items.slice(0, max) };
+  }
+
+  function chatTitle() {
+    return (document.title || "")
+      .replace(/\s*[-|–]\s*(ChatGPT|Claude|Gemini|Google Gemini|Muse)\s*$/i, "")
+      .trim();
+  }
+
+  function readTurns() {
+    const found = [];
+    for (const spec of P.turns || []) {
+      let nodes = [];
+      try {
+        nodes = document.querySelectorAll(spec.sel);
+      } catch (e) {
+        continue;
+      }
+      nodes.forEach((el) => {
+        let role = spec.role || (spec.roleAttr ? el.getAttribute(spec.roleAttr) : "") || "assistant";
+        role = /user|human/i.test(role) ? "user" : "assistant";
+        found.push({ el, role });
+      });
+    }
+    // Drop matches nested inside another match, then keep page order.
+    const kept = found.filter((a) => !found.some((b) => b !== a && b.el.contains(a.el)));
+    kept.sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    let total = 0;
+    const turns = [];
+    for (const k of kept) {
+      const text = (k.el.innerText || "").trim().slice(0, 20000);
+      if (!text) continue;
+      total += text.length;
+      if (total > 200000) break;
+      turns.push({ role: k.role, text });
+    }
+    return turns;
+  }
+
+  async function readChat() {
+    let turns = await waitFor(() => {
+      const t = readTurns();
+      return t.length ? t : null;
+    }, 20000, 500);
+    if (!turns && P.textFallback) {
+      const main = document.querySelector("main") || document.body;
+      const text = (main.innerText || "").trim().slice(0, 100000);
+      if (text) turns = [{ role: "transcript", text }];
+    }
+    await sleep(800);
+    const again = readTurns();
+    if (again.length > (turns || []).length) turns = again;
+    if (!turns || !turns.length) return { title: chatTitle(), turns: [], url: location.href, note: `Couldn’t read this chat on ${P.name}.` };
+    return { title: chatTitle(), turns, url: location.href };
+  }
+
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id) return;
+    if (msg.type === "ping") {
+      sendResponse({ ok: true, provider: providerId, signedIn: !!first(P.input) });
+      return;
+    }
+    if (msg.type === "run") {
+      sendResponse({ ok: true });
+      run(msg);
+      return;
+    }
+    if (msg.type === "history") {
+      const work = msg.op === "list" ? listChats(msg.limit) : readChat();
+      work.then(
+        (data) => sendResponse({ ok: true, data }),
+        (e) => sendResponse({ ok: false, error: e.message || String(e) })
+      );
+      return true;
+    }
+  });
+})();

@@ -1,0 +1,47 @@
+Roundtable Bridge 0.4.0 (desktop Chrome, Edge, Brave or Arc)
+
+Install
+1. Unzip this folder somewhere you'll keep it.
+2. Open chrome://extensions and switch on "Developer mode" (top right).
+3. Remove the old "AI Roundtable Bridge" if it's there.
+4. Click "Load unpacked" and choose this folder.
+   The extension ID will be: lljgobmdnpkllpmfahfccdbnkjemecik
+5. Open https://theroundtable.space (needs https; the site already uses this ID).
+6. Pin the Roundtable icon (puzzle-piece menu > pin) so you can see its badge.
+
+Badge on the icon
+  ON  (green)  a Roundtable page is connected
+  !   (red)    a Roundtable page was blocked; click the icon and press "Allow and reload"
+  OFF (grey)   no Roundtable page is connected
+
+Click the icon to see the connection, each AI site (Ready, Sign in needed, Not open),
+the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.4.0
+  Works with theroundtable.space and www.theroundtable.space (GitHub Pages).
+  New Roundtable star icon.
+
+New in 0.3.0
+  Files      The paperclip (or drag, or paste) sends up to 10 files, 20 MB each, to every AI
+             you picked. Each one starts a new chat so the files land cleanly.
+  Modes      Chat, Build, Image, Video, GIF. Only AIs that can do the mode are offered,
+             with only their matching models. Edit the lists in Framer under
+             Build/Image/Video/GIF models ("AI: model, model; AI: model").
+  Past chats Reads your recent chats from each site in a background tab that closes
+             again, shows a chat, and can add it as context to your next message.
+
+What each site does from Roundtable
+  Claude   files, chat, build (artifacts). GIF via its file tools. No images or video.
+  ChatGPT  files, chat, build (Canvas), images, GIF via code. No native video.
+  Gemini   files (pasted in), chat, build (Canvas), images, video (needs a Google AI plan).
+           Gemini's own GIFs only work in some countries, so it's left out of GIF.
+  Muse     files, chat, images and video as best guesses; untested on the live site.
+
+Always allowed: https://theroundtable.space, https://www.theroundtable.space,
+https://theroundtable.framer.ai, https://impartial-frictionless-502157.framer.app
+and Framer's editor preview.
+Add other addresses under Settings in the popup.
+
+If one AI stops sending, attaching, switching tools or listing chats after a site update:
+the page selectors live in providers.js.
+Edit them, then press the reload icon on the extension in chrome://extensions.
