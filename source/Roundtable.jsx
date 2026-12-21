@@ -2453,7 +2453,7 @@ export default function Roundtable(props) {
                         style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: "1px solid " + C.border, paddingTop: 12 }}
                     >
                         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            {dot(p.tint)}
+                            <AiLogo id={p.id} size={18} />
                             <span style={{ fontWeight: 600, flex: 1 }}>{p.name}</span>
                             {c && c.at && <span style={{ fontSize: 12, color: C.faint }}>{timeAgo(c.at)}</span>}
                             <a
@@ -2487,7 +2487,7 @@ export default function Roundtable(props) {
                                             background: C.raised,
                                         }}
                                     >
-                                        {i.state === "on" && dot("#4ADE80", 6)}
+                                        {i.state === "on" && dot(C.accentSoft, 6)}
                                         {i.name}
                                     </span>
                                 ))}
