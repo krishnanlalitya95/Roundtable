@@ -345,3 +345,18 @@ export function chatTranscript({ project, title, startedAt, runs }) {
     }
     return out
 }
+
+// One file from the project's repo as a data address, for opening it in Roundtable.
+export async function readRepoFile(token, fullName, path, type) {
+    const res = await fetch("https://api.github.com/repos/" + fullName + "/contents/" + path.split("/").map(encodeURIComponent).join("/"), {
+        headers: { Accept: "application/vnd.github.raw", Authorization: "Bearer " + token, "X-GitHub-Api-Version": "2022-11-28" },
+    })
+    if (!res.ok)
+        throw new Error(
+            res.status === 404 ? "That file isn’t in the project’s repo any more." : "GitHub didn’t send the file (" + res.status + ").",
+        )
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    let bin = ""
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))
+    return "data:" + (type || res.headers.get("content-type") || "application/octet-stream").split(";")[0] + ";base64," + btoa(bin)
+}

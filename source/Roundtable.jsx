@@ -27,6 +27,7 @@ import {
     splitLogLine,
     whoAmI,
     writeLog,
+    readRepoFile,
 } from "./projects.js"
 const PROVIDERS = [
     {
@@ -500,6 +501,8 @@ export default function Roundtable(props) {
     const [mode, setMode] = useState("chat")
     const [modePicks, setModePicks] = useState({})
     const [files, setFiles] = useState([])
+    const [viewing, setViewing] = useState(null) // a file open in the viewer
+    const fileDataRef = useRef({}) // run id -> the uploaded files' contents, kept for this visit
     const [fileNote, setFileNote] = useState("")
     const [dragging, setDragging] = useState(false)
     const fileInputRef = useRef(null)
@@ -917,6 +920,7 @@ export default function Roundtable(props) {
             const relay = relayRef.current
             const viaMac = !port && !!relay && relay.joined
             const id = (opts && (opts.id || opts.appendTo)) || newId()
+            if (opts && opts.files && opts.files.length) fileDataRef.current[id] = opts.files.map((f) => f.data)
             const runMode = (opts && opts.mode) || "chat"
             const runFiles = (opts && opts.files) || []
             const modelFor = (t) => (opts && opts.models && opts.models[t]) || pickFor(runMode, t)
@@ -1769,7 +1773,34 @@ export default function Roundtable(props) {
                 >
                     {text || (r.status === "error" ? r.error : "…")}
                 </div>
-                {r.media && r.media.length > 0 && <MediaList media={r.media} chatUrl={link} />}
+                {r.media && r.media.length > 0 && <MediaList media={r.media} chatUrl={link} onOpen={setViewing} />}
+                {(!r.media || !r.media.some((m) => m.data)) &&
+                    Array.isArray(r.generated) &&
+                    r.generated.length > 0 &&
+                    (() => {
+                        const proj = run.projectId ? projects.find((p) => p.id === run.projectId) : null
+                        if (!proj || !proj.repo || !ghToken) return null
+                        return (
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "0 14px 12px" }}>
+                                {r.generated.map((path) => {
+                                    const name = path.split("/").pop()
+                                    return (
+                                        <button
+                                            key={path}
+                                            className="rt-file"
+                                            title={"Open " + name}
+                                            onClick={() =>
+                                                setViewing({ name, load: () => readRepoFile(ghToken, proj.repo, path, guessMime(name)) })
+                                            }
+                                        >
+                                            <FileIcon />
+                                            <span>{name}</span>
+                                        </button>
+                                    )
+                                })}
+                            </div>
+                        )
+                    })()}
                 {r.warning && <div style={{ padding: "0 16px 8px", fontSize: 12, color: C.amber }}>{r.warning}</div>}
                 <div
                     style={{
@@ -1868,10 +1899,7 @@ export default function Roundtable(props) {
         const others = PROVIDERS.filter((p) => run.targets.indexOf(p.id) < 0 && !!allowedModels(run.mode || "chat", p.id) && !offline(p.id))
         const canAsk = !(run.files && run.files.length) && others.length > 0
         const many = run.targets.length > 1
-        const label = [
-            run.mode && run.mode !== "chat" ? (MODES.find((m) => m.id === run.mode) || { label: "" }).label : "",
-            run.files && run.files.length ? "Files: " + run.files.map((f) => f.name).join(", ") : "",
-        ]
+        const label = [run.mode && run.mode !== "chat" ? (MODES.find((m) => m.id === run.mode) || { label: "" }).label : ""]
             .filter(Boolean)
             .join(" · ")
         return (
@@ -1889,6 +1917,32 @@ export default function Roundtable(props) {
                     >
                         {run.shown}
                         {label && <div style={{ marginTop: 6, fontSize: 12, color: C.muted, whiteSpace: "normal" }}>{label}</div>}
+                        {run.files && run.files.length > 0 && (
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8, whiteSpace: "normal" }}>
+                                {run.files.map((f, i) => {
+                                    const data = (fileDataRef.current[run.id] || [])[i]
+                                    const proj = run.projectId ? projects.find((p) => p.id === run.projectId) : null
+                                    const load =
+                                        !data && f.path && proj && proj.repo && ghToken
+                                            ? () => readRepoFile(ghToken, proj.repo, f.path, f.type || guessMime(f.name))
+                                            : null
+                                    const can = !!data || !!load
+                                    return (
+                                        <button
+                                            key={i}
+                                            className="rt-file"
+                                            disabled={!can}
+                                            title={can ? "Open " + f.name : f.name + " (kept for the visit it was sent in)"}
+                                            onClick={() => can && setViewing({ name: f.name, type: f.type, data, load })}
+                                            style={{ cursor: can ? "pointer" : "default", opacity: can ? 1 : 0.7 }}
+                                        >
+                                            <FileIcon />
+                                            <span>{f.name}</span>
+                                        </button>
+                                    )
+                                })}
+                            </div>
+                        )}
                     </div>
                 </div>
                 <div style={{ background: C.surface, borderRadius: 22, minWidth: 0, overflow: "hidden", boxShadow: C.shadow }}>
@@ -2801,6 +2855,7 @@ export default function Roundtable(props) {
             </svg>
             <style>
                 {THEME_VARS +
+                    VIEWER_CSS +
                     BRAND_CSS +
                     "@keyframes airtPulse{0%,100%{opacity:.35}50%{opacity:1}}" +
                     ".airt-btn{transition:border-color .15s ease,color .15s ease,background .15s ease}" +
@@ -3056,6 +3111,7 @@ export default function Roundtable(props) {
                                         <Chip
                                             key={i + f.name}
                                             label={f.name + " \xb7 " + fmtSize(f.size)}
+                                            onOpen={() => setViewing({ name: f.name, type: f.type, data: f.data })}
                                             onRemove={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
                                         />
                                     ))}
@@ -3271,6 +3327,7 @@ export default function Roundtable(props) {
                 </div>
             </div>
             {renderSheets()}
+            {viewing && <FileViewer file={viewing} onClose={() => setViewing(null)} />}
             {showSettings && (
                 <div
                     style={{
@@ -3678,10 +3735,16 @@ function Chip(props) {
             }}
         >
             <span
+                role={props.onOpen ? "button" : undefined}
+                tabIndex={props.onOpen ? 0 : undefined}
+                onClick={props.onOpen}
+                onKeyDown={(e) => props.onOpen && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), props.onOpen())}
+                title={props.onOpen ? "Open" : undefined}
                 style={{
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
+                    cursor: props.onOpen ? "pointer" : "default",
                 }}
             >
                 {props.label}
@@ -3704,20 +3767,420 @@ function Chip(props) {
         </span>
     )
 }
-function MediaList(props) {
+// ---------- Opening files in place ----------
+
+const EXT_KIND = {
+    image: ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "ico", "heic"],
+    video: ["mp4", "webm", "mov", "m4v", "ogv"],
+    audio: ["mp3", "wav", "m4a", "aac", "ogg", "oga", "flac", "opus"],
+    pdf: ["pdf"],
+    html: ["html", "htm"],
+    table: ["csv", "tsv"],
+    markdown: ["md", "markdown", "mdx"],
+    code: [
+        "txt",
+        "json",
+        "js",
+        "jsx",
+        "mjs",
+        "cjs",
+        "ts",
+        "tsx",
+        "py",
+        "css",
+        "scss",
+        "less",
+        "java",
+        "c",
+        "h",
+        "cpp",
+        "hpp",
+        "cs",
+        "go",
+        "rs",
+        "rb",
+        "php",
+        "sh",
+        "bash",
+        "zsh",
+        "yml",
+        "yaml",
+        "xml",
+        "sql",
+        "swift",
+        "kt",
+        "kts",
+        "dart",
+        "lua",
+        "r",
+        "log",
+        "ini",
+        "toml",
+        "cfg",
+        "conf",
+        "env",
+        "gitignore",
+        "dockerfile",
+        "makefile",
+        "vue",
+        "svelte",
+        "graphql",
+        "gql",
+        "ipynb",
+        "rtf",
+        "srt",
+        "vtt",
+    ],
+    office: ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "key", "pages", "numbers"],
+}
+function extOf(name) {
+    const m = /\.([A-Za-z0-9]+)$/.exec(name || "")
+    return m ? m[1].toLowerCase() : (name || "").toLowerCase()
+}
+const MIME = {
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    gif: "image/gif",
+    webp: "image/webp",
+    svg: "image/svg+xml",
+    avif: "image/avif",
+    mp4: "video/mp4",
+    webm: "video/webm",
+    mov: "video/quicktime",
+    m4v: "video/mp4",
+    mp3: "audio/mpeg",
+    wav: "audio/wav",
+    m4a: "audio/mp4",
+    ogg: "audio/ogg",
+    pdf: "application/pdf",
+    html: "text/html",
+    htm: "text/html",
+    csv: "text/csv",
+    md: "text/markdown",
+    json: "application/json",
+}
+function guessMime(name) {
+    return MIME[extOf(name)] || ""
+}
+function mimeOf(file) {
+    if (file.type) return file.type.toLowerCase()
+    const m = /^data:([^;,]+)/.exec(file.data || "")
+    return m ? m[1].toLowerCase() : ""
+}
+function viewKind(file) {
+    const ext = extOf(file.name)
+    const mime = mimeOf(file)
+    for (const k of Object.keys(EXT_KIND)) if (EXT_KIND[k].includes(ext)) return k
+    if (mime.startsWith("image/")) return "image"
+    if (mime.startsWith("video/")) return "video"
+    if (mime.startsWith("audio/")) return "audio"
+    if (mime === "application/pdf") return "pdf"
+    if (mime === "text/html") return "html"
+    if (mime === "text/csv") return "table"
+    if (mime === "text/markdown") return "markdown"
+    if (mime.startsWith("text/") || /json|javascript|xml|yaml/.test(mime)) return "code"
+    if (/officedocument|msword|ms-excel|ms-powerpoint|opendocument/.test(mime)) return "office"
+    return "other"
+}
+function dataToBlob(data) {
+    const comma = data.indexOf(",")
+    const head = data.slice(0, comma)
+    const body = data.slice(comma + 1)
+    const type = (/^data:([^;,]+)/.exec(head) || [])[1] || "application/octet-stream"
+    const bin = /;base64/.test(head) ? atob(body) : decodeURIComponent(body)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return new Blob([bytes], { type })
+}
+function dataToText(data) {
+    try {
+        const comma = data.indexOf(",")
+        const head = data.slice(0, comma)
+        const body = data.slice(comma + 1)
+        if (!/;base64/.test(head)) return decodeURIComponent(body)
+        const bin = atob(body)
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        return new TextDecoder("utf-8").decode(bytes)
+    } catch (e) {
+        return null
+    }
+}
+const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+const KEYWORDS = new Set(
+    (
+        "abstract and as async await break case catch class const continue def default del delete do elif else enum export extends false final finally for from func function " +
+        "go if import in interface is lambda let match module new nil none not null of or package pass private protected public raise return self static struct super switch " +
+        "this throw true try type typeof undefined var void when where while with yield True False None SELECT FROM WHERE INSERT UPDATE DELETE JOIN ON GROUP BY ORDER LIMIT AND OR"
+    ).split(" "),
+)
+// A small, safe highlighter: everything is escaped first, then wrapped in spans.
+function highlight(text, ext) {
+    const hashComments = [
+        "py",
+        "sh",
+        "bash",
+        "zsh",
+        "yml",
+        "yaml",
+        "rb",
+        "r",
+        "toml",
+        "ini",
+        "cfg",
+        "conf",
+        "env",
+        "dockerfile",
+        "makefile",
+    ].includes(ext)
+    const re = hashComments
+        ? /(#[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][\w$]*)/g
+        : /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)/g
+    let out = ""
+    let last = 0
+    let m
+    while ((m = re.exec(text))) {
+        out += escapeHtml(text.slice(last, m.index))
+        const cls = m[1] ? "c" : m[2] ? "s" : m[3] ? "n" : KEYWORDS.has(m[4]) ? "k" : ""
+        out += cls ? '<span class="rt-tok-' + cls + '">' + escapeHtml(m[0]) + "</span>" : escapeHtml(m[0])
+        last = m.index + m[0].length
+    }
+    return out + escapeHtml(text.slice(last))
+}
+function parseTable(text, sep) {
+    const rows = []
+    let row = []
+    let cell = ""
+    let q = false
+    for (let i = 0; i < text.length && rows.length < 500; i++) {
+        const ch = text[i]
+        if (q) {
+            if (ch === '"' && text[i + 1] === '"') {
+                cell += '"'
+                i++
+            } else if (ch === '"') q = false
+            else cell += ch
+        } else if (ch === '"') q = true
+        else if (ch === sep) {
+            row.push(cell)
+            cell = ""
+        } else if (ch === "\n") {
+            row.push(cell.replace(/\r$/, ""))
+            rows.push(row)
+            row = []
+            cell = ""
+        } else cell += ch
+    }
+    if (cell || row.length) rows.push(row.concat(cell))
+    return rows
+}
+
+function FileViewer(props) {
+    const { file, onClose } = props
+    const [loaded, setLoaded] = useState(file.data ? file : null)
+    const [error, setError] = useState("")
+    useEffect(() => {
+        let alive = true
+        if (!file.data && file.load)
+            file.load().then(
+                (data) => alive && setLoaded({ ...file, data }),
+                (e) => alive && setError(e.message || "Couldn’t open this file."),
+            )
+        return () => {
+            alive = false
+        }
+    }, [file])
+    useEffect(() => {
+        const onKey = (e) => e.key === "Escape" && onClose()
+        window.addEventListener("keydown", onKey)
+        return () => window.removeEventListener("keydown", onKey)
+    }, [onClose])
+    const f = loaded || file
+    const kind = viewKind(f)
+    const ext = extOf(f.name)
+    const blobUrl = useMemo(() => {
+        if (!f.data) return ""
+        try {
+            return URL.createObjectURL(dataToBlob(f.data))
+        } catch (e) {
+            return ""
+        }
+    }, [f.data])
+    useEffect(() => () => blobUrl && URL.revokeObjectURL(blobUrl), [blobUrl])
+    const text = useMemo(() => {
+        if (!f.data || !["code", "markdown", "table", "html", "other"].includes(kind)) return null
+        const t = dataToText(f.data)
+        if (t === null) return null
+        // "Other" files open as text only when they read as text.
+        if (kind === "other" && /[\u0000-\u0008\u000E-\u001F]/.test(t.slice(0, 2000))) return null
+        return t.length > 400000 ? t.slice(0, 400000) + "\n\n… (cut here; download for the rest)" : t
+    }, [f.data, kind])
+    const href = blobUrl || httpsLink(f.url) || ""
+    const box = { maxWidth: "100%", maxHeight: "100%", display: "block", margin: "0 auto" }
+    let body
+    if (error) body = <div className="rt-view-note">{error}</div>
+    else if (!f.data && !f.url) body = <div className="rt-view-note">Opening…</div>
+    else if (kind === "image") body = <img src={f.data || f.url} alt={f.name} style={{ ...box, objectFit: "contain", borderRadius: 12 }} />
+    else if (kind === "video")
+        body = <video src={f.data || f.url} controls autoPlay playsInline style={{ ...box, borderRadius: 12, background: "#000" }} />
+    else if (kind === "audio")
+        body = (
+            <div style={{ display: "grid", placeItems: "center", height: "100%" }}>
+                <audio src={f.data || f.url} controls autoPlay style={{ width: "min(520px, 100%)" }} />
+            </div>
+        )
+    else if (kind === "pdf" && blobUrl)
+        body = (
+            <iframe
+                title={f.name}
+                src={blobUrl}
+                style={{ width: "100%", height: "100%", border: 0, borderRadius: 12, background: "#fff" }}
+            />
+        )
+    else if (kind === "html" && text !== null)
+        body = (
+            <iframe
+                title={f.name}
+                sandbox="allow-scripts allow-forms allow-modals allow-popups"
+                srcDoc={text}
+                style={{ width: "100%", height: "100%", border: 0, borderRadius: 12, background: "#fff" }}
+            />
+        )
+    else if (kind === "table" && text !== null) {
+        const rows = parseTable(text, ext === "tsv" ? "\t" : ",")
+        body = (
+            <div className="rt-view-scroll">
+                <table className="rt-view-table">
+                    <tbody>
+                        {rows.map((r, i) => (
+                            <tr key={i}>{r.map((c, j) => (i === 0 ? <th key={j}>{c}</th> : <td key={j}>{c}</td>))}</tr>
+                        ))}
+                    </tbody>
+                </table>
+                {rows.length >= 500 && <div className="rt-view-note">Showing the first 500 rows. Download for the rest.</div>}
+            </div>
+        )
+    } else if ((kind === "code" || kind === "markdown" || kind === "other") && text !== null) {
+        let shown = text
+        if (ext === "json") {
+            try {
+                shown = JSON.stringify(JSON.parse(text), null, 2)
+            } catch (e) {}
+        }
+        body = (
+            <div className="rt-view-scroll">
+                <pre
+                    className="rt-view-code"
+                    dangerouslySetInnerHTML={{ __html: kind === "markdown" ? escapeHtml(shown) : highlight(shown, ext) }}
+                />
+            </div>
+        )
+    } else
+        body = (
+            <div className="rt-view-note">
+                {kind === "office"
+                    ? "Word, Excel and PowerPoint files can’t be shown inside the browser. Download it to open it in its app."
+                    : "This kind of file can’t be shown here. Download it to open it."}
+            </div>
+        )
     return (
         <div
-            style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 8,
-                padding: "0 14px 12px",
-            }}
+            className="rt-view"
+            role="dialog"
+            aria-modal="true"
+            aria-label={f.name}
+            onClick={(e) => e.target === e.currentTarget && onClose()}
         >
+            <div className="rt-view-card">
+                <div className="rt-view-head">
+                    <div className="rt-view-name" title={f.name}>
+                        {f.name}
+                    </div>
+                    {href && (
+                        <a
+                            className="rt-view-btn"
+                            href={href}
+                            download={f.name || "file"}
+                            target={blobUrl ? undefined : "_blank"}
+                            rel="noopener noreferrer"
+                        >
+                            Download
+                        </a>
+                    )}
+                    <button className="rt-view-btn" onClick={onClose} aria-label="Close">
+                        Close
+                    </button>
+                </div>
+                <div className="rt-view-body">{body}</div>
+            </div>
+        </div>
+    )
+}
+const VIEWER_CSS =
+    ".rt-view{position:fixed;inset:0;z-index:100;background:rgba(8,7,16,.62);backdrop-filter:blur(6px);display:grid;place-items:center;padding:24px}" +
+    ".rt-view-card{width:min(1100px,100%);height:min(86vh,100%);display:flex;flex-direction:column;background:var(--rt-surface);border-radius:22px;box-shadow:var(--rt-shadow-lg);overflow:hidden}" +
+    ".rt-view-head{display:flex;align-items:center;gap:8px;padding:12px 14px 12px 18px}" +
+    ".rt-view-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:14px;color:var(--rt-text)}" +
+    ".rt-view-btn{border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-text);font:inherit;font-size:13px;font-weight:550;padding:7px 14px;cursor:pointer;text-decoration:none}" +
+    ".rt-view-btn:hover{background:var(--rt-chip2)}" +
+    ".rt-view-body{flex:1;min-height:0;padding:0 14px 14px}" +
+    ".rt-view-scroll{height:100%;overflow:auto;border-radius:14px;background:var(--rt-raised)}" +
+    ".rt-view-code{margin:0;padding:16px 18px;font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--rt-text);white-space:pre-wrap;word-break:break-word}" +
+    ".rt-tok-k{color:var(--rt-accent-soft);font-weight:600}.rt-tok-s{color:#2F9E6E}.rt-tok-n{color:#C0702A}.rt-tok-c{color:var(--rt-faint);font-style:italic}" +
+    ".rt-root:not([data-theme=light]) .rt-tok-s{color:#7EE0A8}.rt-root:not([data-theme=light]) .rt-tok-n{color:#FFB98A}" +
+    ".rt-view-table{border-collapse:collapse;font-size:12.5px;color:var(--rt-text)}.rt-view-table td,.rt-view-table th{padding:6px 12px;text-align:left;white-space:nowrap;box-shadow:inset 0 -1px 0 var(--rt-line)}" +
+    ".rt-view-table th{position:sticky;top:0;background:var(--rt-raised);font-weight:600}" +
+    ".rt-view-note{display:grid;place-items:center;height:100%;padding:24px;text-align:center;color:var(--rt-muted);font-size:14px}" +
+    ".rt-file{display:inline-flex;align-items:center;gap:6px;max-width:260px;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-text);font:inherit;font-size:12px;padding:5px 11px;cursor:pointer}" +
+    ".rt-file:hover{background:var(--rt-chip2)}.rt-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+
+function FileIcon() {
+    return (
+        <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            style={{ flexShrink: 0 }}
+        >
+            <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+            <path d="M14 3v5h5" />
+        </svg>
+    )
+}
+function MediaList(props) {
+    const pill = {
+        fontSize: 12,
+        color: "var(--rt-muted)",
+        background: "var(--rt-chip)",
+        borderRadius: 999,
+        padding: "5px 11px",
+        textDecoration: "none",
+        border: 0,
+        font: "inherit",
+        cursor: "pointer",
+    }
+    const nameFor = (m, i) => {
+        const base = (m.name || "roundtable-" + (m.kind || "file") + "-" + (i + 1)).replace(/[^\w.-]+/g, "-").slice(0, 60)
+        if (/\.[A-Za-z0-9]{2,5}$/.test(base)) return base
+        const ext = ((/^data:[a-z]+\/([\w+.-]+)/.exec(m.data || "") || [])[1] || "")
+            .replace("jpeg", "jpg")
+            .replace("svg+xml", "svg")
+            .replace("quicktime", "mov")
+        return ext ? base + "." + ext : base
+    }
+    return (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, padding: "0 14px 12px" }}>
             {props.media.map((m, i) => {
-                if (m.data && m.kind === "video") {
-                    const base = (m.name || "roundtable-video-" + (i + 1)).replace(/[^\w.-]+/g, "-").slice(0, 60)
-                    const ext = (/^data:video\/(\w+)/.exec(m.data) || [])[1] || "mp4"
+                const name = nameFor(m, i)
+                const open = () => props.onOpen && props.onOpen({ name, data: m.data, url: m.url })
+                if (m.data && m.kind === "video")
                     return (
                         <div key={i} style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: "100%" }}>
                             <video
@@ -3734,82 +4197,64 @@ function MediaList(props) {
                                     boxShadow: "var(--rt-shadow)",
                                 }}
                             />
-                            <a
-                                href={m.data}
-                                download={base + (new RegExp("\\." + ext + "$", "i").test(base) ? "" : "." + ext)}
-                                className="airt-btn"
-                                style={{
-                                    alignSelf: "flex-start",
-                                    fontSize: 12,
-                                    color: "var(--rt-muted)",
-                                    background: "var(--rt-chip)",
-                                    borderRadius: 999,
-                                    padding: "5px 11px",
-                                    textDecoration: "none",
-                                }}
-                            >
-                                Download video
-                            </a>
+                            <div style={{ display: "flex", gap: 6 }}>
+                                <button className="airt-btn" style={pill} onClick={open}>
+                                    Open
+                                </button>
+                                <a className="airt-btn" style={pill} href={m.data} download={name}>
+                                    Download
+                                </a>
+                            </div>
                         </div>
                     )
-                }
-                if (m.data) {
-                    const base = (m.name || "roundtable-" + (i + 1)).replace(/[^\w.-]+/g, "-").slice(0, 60)
+                if (m.data && (m.kind === "image" || m.kind === "gif"))
                     return (
-                        <a
-                            key={i}
-                            href={m.data}
-                            download={base + (m.kind === "gif" && !/\.gif$/i.test(base) ? ".gif" : "")}
-                            title="Download"
-                            style={{
-                                display: "block",
-                                borderRadius: 14,
-                                overflow: "hidden",
-                                boxShadow: "var(--rt-shadow)",
-                                maxWidth: "100%",
-                            }}
-                        >
-                            <img
-                                src={m.data}
-                                alt={m.name || "Generated picture"}
+                        <div key={i} style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: "100%" }}>
+                            <button
+                                onClick={open}
+                                title="Open"
                                 style={{
                                     display: "block",
+                                    padding: 0,
+                                    border: 0,
+                                    borderRadius: 14,
+                                    overflow: "hidden",
+                                    boxShadow: "var(--rt-shadow)",
                                     maxWidth: "100%",
-                                    maxHeight: 360,
-                                    objectFit: "contain",
+                                    cursor: "zoom-in",
                                     background: "var(--rt-bg)",
                                 }}
-                            />
-                        </a>
+                            >
+                                <img
+                                    src={m.data}
+                                    alt={m.name || "Generated picture"}
+                                    style={{ display: "block", maxWidth: "100%", maxHeight: 360, objectFit: "contain" }}
+                                />
+                            </button>
+                            <div style={{ display: "flex", gap: 6 }}>
+                                <a className="airt-btn" style={pill} href={m.data} download={name}>
+                                    Download
+                                </a>
+                            </div>
+                        </div>
                     )
-                }
+                if (m.data)
+                    return (
+                        <button key={i} className="rt-file" onClick={open} title={"Open " + name}>
+                            <FileIcon />
+                            <span>{name}</span>
+                        </button>
+                    )
                 const link = httpsLink(m.url) || props.chatUrl
                 const label = m.kind === "video" ? "video" : m.kind === "gif" ? "GIF" : m.kind === "image" ? "picture" : "file"
-                const look = {
-                    fontSize: 12,
-                    color: "var(--rt-text)",
-                    border: "1px solid var(--rt-line)",
-                    borderRadius: 8,
-                    padding: "6px 10px",
-                    textDecoration: "none",
-                }
                 return link ? (
-                    <a key={i} href={link} target="_blank" rel="noopener noreferrer" style={look}>
-                        {"Open "}
-                        {label}
-                        {m.name ? ": " + m.name : ""}
+                    <a key={i} href={link} target="_blank" rel="noopener noreferrer" className="rt-file" style={{ textDecoration: "none" }}>
+                        <FileIcon />
+                        <span>{"Open " + label + (m.name ? ": " + m.name : "") + " on the site"}</span>
                     </a>
                 ) : (
-                    <span
-                        key={i}
-                        style={{
-                            ...look,
-                            color: "var(--rt-muted)",
-                        }}
-                    >
-                        {"The "}
-                        {label}
-                        {" is in the chat on the site"}
+                    <span key={i} className="rt-file" style={{ color: "var(--rt-muted)", cursor: "default" }}>
+                        <span>{"The " + label + " is in the chat on the site"}</span>
                     </span>
                 )
             })}
