@@ -90,11 +90,11 @@ const THEME_VARS =
     ".rt-root{--rt-bg:#0C0B14;--rt-side:#0F0E18;--rt-surface:#16151F;--rt-raised:#1F1D2C;--rt-chip:rgba(255,255,255,.055);--rt-chip2:rgba(255,255,255,.09);--rt-seg:#2B2940;" +
     "--rt-line:rgba(255,255,255,.06);--rt-line2:rgba(255,255,255,.12);--rt-text:#F4F2FF;--rt-muted:#A6A1C2;--rt-faint:#716C8E;" +
     "--rt-accent-soft:#9F90FF;--rt-accent-ink:#D2CBFF;--rt-accent-bg:rgba(110,85,245,.17);--rt-amber:#FFB547;--rt-red:#FF6B5B;--rt-green:#4ADE80;" +
-    "--rt-shadow:0 1px 2px rgba(6,4,22,.45),0 8px 24px rgba(72,52,200,.20);--rt-shadow-lg:0 2px 8px rgba(6,4,22,.5),0 24px 60px rgba(72,52,200,.30);color-scheme:dark}" +
+    "--rt-shadow:0 1px 2px rgba(0,0,0,.35),0 8px 24px rgba(10,8,24,.32),0 0 0 1px rgba(150,130,255,.05);--rt-shadow-lg:0 2px 8px rgba(0,0,0,.4),0 24px 60px rgba(10,8,24,.45),0 0 0 1px rgba(150,130,255,.06);--rt-glow:0 2px 8px rgba(0,0,0,.4),0 0 0 1px rgba(140,120,255,.22),0 10px 36px rgba(110,85,245,.26),0 0 64px rgba(110,85,245,.14);--rt-glow-on:0 2px 8px rgba(0,0,0,.4),0 0 0 1px rgba(150,130,255,.42),0 12px 44px rgba(110,85,245,.40),0 0 90px rgba(110,85,245,.24);color-scheme:dark}" +
     ".rt-root[data-theme=light]{--rt-bg:#F6F5FB;--rt-side:#EEECF6;--rt-surface:#FFFFFF;--rt-raised:#F2F0FA;--rt-chip:rgba(22,20,42,.05);--rt-chip2:rgba(22,20,42,.09);--rt-seg:#FFFFFF;" +
     "--rt-line:rgba(22,20,42,.07);--rt-line2:rgba(22,20,42,.14);--rt-text:#16142A;--rt-muted:#5D5878;--rt-faint:#8F8AA8;" +
     "--rt-accent-soft:#6E55F5;--rt-accent-ink:#4B36D6;--rt-accent-bg:rgba(110,85,245,.11);--rt-amber:#A8630A;--rt-red:#CF3A2A;--rt-green:#15803D;" +
-    "--rt-shadow:0 1px 2px rgba(63,43,181,.07),0 8px 22px rgba(110,85,245,.10);--rt-shadow-lg:0 2px 8px rgba(63,43,181,.07),0 22px 50px rgba(110,85,245,.18);color-scheme:light}" +
+    "--rt-shadow:0 1px 2px rgba(20,16,40,.06),0 8px 22px rgba(30,24,60,.07),0 0 0 1px rgba(110,85,245,.04);--rt-shadow-lg:0 2px 8px rgba(20,16,40,.07),0 22px 50px rgba(30,24,60,.12),0 0 0 1px rgba(110,85,245,.05);--rt-glow:0 1px 3px rgba(20,16,40,.06),0 0 0 1px rgba(110,85,245,.16),0 10px 34px rgba(110,85,245,.18),0 0 60px rgba(110,85,245,.10);--rt-glow-on:0 1px 3px rgba(20,16,40,.06),0 0 0 1px rgba(110,85,245,.34),0 12px 42px rgba(110,85,245,.28),0 0 84px rgba(110,85,245,.18);color-scheme:light}" +
     ".rt-root[data-theme=light] .rt-logo-chatgpt{filter:invert(.92)}"
 const IRIS = ["#D2CBFF", "#9F90FF", "#6E55F5", "#3F2BB5"]
 /* global __RT_BUILD__ */
@@ -1172,7 +1172,7 @@ export default function Roundtable(props) {
     const offlineWhy = (id) => (extDown ? "Roundtable Bridge isn’t connected" : NAME[id] + " is signed out. Click to open it and sign in.")
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.9.0")
+    const hasNew = newerOrSame(extVersion, "0.10.0")
     const canSend = (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
     // send a sign of life every 20 seconds, so three quiet minutes means it was lost.
@@ -2863,6 +2863,15 @@ export default function Roundtable(props) {
                     ".rt-info{position:relative;display:grid;place-items:center;width:26px;height:26px;border-radius:999px;color:var(--rt-faint);cursor:default}.rt-info:hover,.rt-info:focus-visible{color:var(--rt-text);background:var(--rt-chip)}" +
                     ".rt-info-tip{position:absolute;right:0;bottom:calc(100% + 8px);width:200px;font-size:11.5px;line-height:1.45;color:var(--rt-text);background:var(--rt-surface);box-shadow:var(--rt-shadow-lg);border-radius:12px;padding:9px 11px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:30}" +
                     ".rt-info:hover .rt-info-tip,.rt-info:focus-visible .rt-info-tip{opacity:1}" +
+                    // Messages fade and blur as they scroll under the input bar, instead of stopping at a line.
+                    ".rt-dock{position:relative;z-index:2}" +
+                    ".rt-composer{box-shadow:var(--rt-glow);transition:box-shadow .3s ease;animation:rt-glow 4.8s ease-in-out infinite}" +
+                    ".rt-composer:focus-within{box-shadow:var(--rt-glow-on);animation:none}" +
+                    ".rt-composer.rt-drag{box-shadow:0 0 0 2px #6E55F5,var(--rt-glow-on);animation:none}" +
+                    "@keyframes rt-glow{0%,100%{box-shadow:var(--rt-glow)}50%{box-shadow:var(--rt-glow-on)}}" +
+                    "@media (prefers-reduced-motion: reduce){.rt-composer{animation:none}}" +
+                    ".rt-dock::before{content:'';position:absolute;left:0;right:0;top:-56px;height:56px;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--rt-bg) 85%);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);-webkit-mask-image:linear-gradient(to bottom,transparent,#000 70%);mask-image:linear-gradient(to bottom,transparent,#000 70%)}" +
+                    ".rt-dock::after{content:'';position:absolute;left:0;right:0;top:0;bottom:0;z-index:-1;pointer-events:none;background:var(--rt-bg)}" +
                     ".rt-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}" +
                     ".rt-round{width:36px;height:36px;flex-shrink:0;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);display:grid;place-items:center;cursor:pointer;transition:background .15s,color .15s}" +
                     ".rt-round:hover{background:var(--rt-chip2);color:var(--rt-text)}.rt-round:disabled{opacity:.4;cursor:default}" +
@@ -3056,9 +3065,9 @@ export default function Roundtable(props) {
                     >
                         <div
                             style={{
-                                maxWidth: 1180,
+                                maxWidth: 848,
                                 margin: "0 auto",
-                                padding: narrow ? "18px 14px 14px" : "28px 24px 24px",
+                                padding: narrow ? "18px 12px 14px" : "28px 24px 24px",
                                 display: "flex",
                                 flexDirection: "column",
                                 gap: 28,
@@ -3072,9 +3081,10 @@ export default function Roundtable(props) {
                         </div>
                     </div>
                     <div
+                        className="rt-dock"
                         style={{
                             flexShrink: 0,
-                            padding: narrow ? "0 10px 10px" : "0 24px 20px",
+                            padding: narrow ? "0 12px 10px" : "0 24px 20px",
                         }}
                     >
                         <div
@@ -3092,8 +3102,9 @@ export default function Roundtable(props) {
                                 }
                                 setDragging(false)
                             }}
+                            className={"rt-composer" + (dragging ? " rt-drag" : "")}
                             style={{
-                                maxWidth: 860,
+                                maxWidth: 800,
                                 margin: "0 auto",
                                 background: C.surface,
                                 borderRadius: 26,
@@ -3101,8 +3112,6 @@ export default function Roundtable(props) {
                                 display: "flex",
                                 flexDirection: "column",
                                 gap: 6,
-                                boxShadow: (dragging ? "0 0 0 2px #6E55F5, " : "") + C.shadowLg,
-                                transition: "box-shadow .15s ease",
                             }}
                         >
                             {(files.length > 0 || !!fileNote || (conn === "connected" && !!extVersion && !hasNew)) && (
@@ -3120,7 +3129,7 @@ export default function Roundtable(props) {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.9.0 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.10.0 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>

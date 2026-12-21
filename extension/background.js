@@ -338,6 +338,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     setTimeout(() => sendResponse(true), Math.min(Math.max(Number(msg.ms) || 0, 0), 5000));
     return true;
   }
+  // A site saves a file by clicking a hidden link to it. While Roundtable collects a reply's
+  // files, that click is caught in the page itself and the file comes to Roundtable instead
+  // of the Downloads folder. Only for the tab that asked, and only until it says stop.
+  if (msg.type === "catchDownloads") {
+    chrome.scripting
+      .executeScript({ target: { tabId: sender.tab.id, frameIds: [sender.frameId || 0] }, world: "MAIN", func: catchDownloadsInPage, args: [!!msg.on] })
+      .then(() => sendResponse(true), () => sendResponse(false));
+    return true;
+  }
   if (msg.type === "fetchMedia") {
     fetchMedia(msg.url).then(sendResponse, (e) => sendResponse({ error: e.message || String(e) }));
     return true;
@@ -422,6 +431,49 @@ function originOf(url) {
   } catch (e) {
     return "";
   }
+}
+
+// Runs inside the AI's page (its own world, not the extension's), so it sees the page's
+// own link clicks. Each caught file is posted to the Roundtable helper in the same tab.
+function catchDownloadsInPage(on) {
+  const w = window;
+  if (!w.__rtCatch) {
+    const origClick = HTMLAnchorElement.prototype.click;
+    const send = async (a) => {
+      try {
+        const res = await fetch(a.href, { credentials: "include" });
+        const blob = await res.blob();
+        if (blob.size > 40 * 1024 * 1024) throw new Error("too large");
+        const data = await new Promise((ok, bad) => {
+          const r = new FileReader();
+          r.onload = () => ok(r.result);
+          r.onerror = bad;
+          r.readAsDataURL(blob);
+        });
+        w.postMessage({ __roundtableFile: true, name: a.download || "", type: blob.type, data }, location.origin);
+      } catch (e) {
+        w.postMessage({ __roundtableFile: true, name: a.download || "", error: String(e && e.message) }, location.origin);
+      }
+    };
+    const wants = (a) => w.__rtCatch.on && a && a.href && (a.hasAttribute("download") || /^blob:/.test(a.href));
+    HTMLAnchorElement.prototype.click = function () {
+      if (wants(this)) return void send(this);
+      return origClick.call(this);
+    };
+    w.addEventListener(
+      "click",
+      (ev) => {
+        const a = ev.target && ev.target.closest && ev.target.closest("a");
+        if (!wants(a)) return;
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        send(a);
+      },
+      true,
+    );
+    w.__rtCatch = { on: false };
+  }
+  w.__rtCatch.on = on;
 }
 
 async function handlePopup(msg) {
