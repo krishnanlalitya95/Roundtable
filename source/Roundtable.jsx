@@ -1784,7 +1784,7 @@ export default function Roundtable(props) {
                     {(many || canAsk) && (
                         <div
                             role="tablist"
-                            className="airt-scroll"
+                            className="airt-scroll airt-noscroll"
                             style={{
                                 display: "flex",
                                 alignItems: "center",
@@ -2571,6 +2571,7 @@ export default function Roundtable(props) {
                 {BRAND_CSS +
                     "@keyframes airtPulse{0%,100%{opacity:.35}50%{opacity:1}}" +
                     ".airt-btn{transition:border-color .15s ease,color .15s ease,background .15s ease}" +
+                    ".airt-noscroll{scrollbar-width:none}.airt-noscroll::-webkit-scrollbar{display:none}" +
                     ".airt-row:hover{background:#1C1A2A !important}.airt-row:hover .airt-x{opacity:1 !important}" +
                     ".airt-btn:focus-visible,.airt-row:focus-visible,button:focus-visible{outline:2px solid #9F90FF;outline-offset:2px}" +
                     ".airt-scroll::-webkit-scrollbar{width:10px}.airt-scroll::-webkit-scrollbar-thumb{background:#26233A;border-radius:10px;border:3px solid #0C0B14}" +
@@ -2800,7 +2801,7 @@ export default function Roundtable(props) {
                                 <div
                                     role="radiogroup"
                                     aria-label="Mode"
-                                    className="airt-scroll"
+                                    className="airt-scroll airt-noscroll"
                                     style={{
                                         display: "flex",
                                         gap: 2,
@@ -2848,7 +2849,7 @@ export default function Roundtable(props) {
                                 )}
                             </div>
                             <div
-                                className="airt-scroll"
+                                className="airt-scroll airt-noscroll"
                                 style={{
                                     display: "flex",
                                     flexWrap: narrow ? "nowrap" : "wrap",
