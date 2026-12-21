@@ -1,4 +1,4 @@
-Roundtable Bridge 0.8.0 (desktop Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.8.1 (desktop Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -17,6 +17,11 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.8.1
+  Fix          No more "Cannot read properties of undefined (reading 'onMessage')" in AI
+               tabs that were open while the extension was removed or reloaded. Such tabs
+               now stay quiet and get a working helper when Roundtable needs them.
 
 New in 0.8.0
   Steady link  Roundtable and the extension check in with each other every 20 seconds, and

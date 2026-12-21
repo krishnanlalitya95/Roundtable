@@ -1,16 +1,21 @@
 // Runs inside chatgpt.com, claude.ai, gemini.google.com and muse.ai.
 // It only acts when the extension's own background worker asks it to.
 (() => {
-  // A copy left behind by an earlier version of the extension can't talk to it any
-  // more, so only skip loading when the copy already here is still alive.
-  if (window.__airtAlive && window.__airtAlive()) return;
-  window.__airtAlive = () => {
+  // After the extension is removed, reloaded or updated, a copy left in an open tab loses
+  // its link to Chrome's extension API. Such a copy does nothing and stays quiet; the tab
+  // gets a working copy the next time it loads or Roundtable needs it.
+  const linked = () => {
     try {
-      return !!(chrome.runtime && chrome.runtime.id);
+      return !!(globalThis.chrome && chrome.runtime && chrome.runtime.id && chrome.runtime.onMessage);
     } catch (e) {
       return false;
     }
   };
+  if (!linked()) return;
+  // A copy left behind by an earlier version of the extension can't talk to it any
+  // more, so only skip loading when the copy already here is still alive.
+  if (window.__airtAlive && window.__airtAlive()) return;
+  window.__airtAlive = linked;
 
   const providerId = airtProviderForHost(location.hostname);
   if (!providerId) return;
@@ -218,7 +223,9 @@
 
   function report(type, data) {
     try {
-      chrome.runtime.sendMessage({ type, provider: providerId, ...data });
+      const sent = chrome.runtime.sendMessage({ type, provider: providerId, ...data });
+      // Nobody answers these, and Chrome counts an unanswered message as an error.
+      if (sent && sent.catch) sent.catch(() => {});
     } catch (e) {
       /* extension reloaded; nothing to do */
     }
@@ -539,7 +546,7 @@
     const warn = () => (warnings.length ? warnings.join(" ") : undefined);
     // Tells Roundtable every 20 seconds that this tab is still working, so it can
     // tell a slow answer from one that was lost.
-    const beat = setInterval(() => report("progress", { jobId, beat: true }), 20000);
+    const beat = setInterval(() => (linked() ? report("progress", { jobId, beat: true }) : clearInterval(beat)), 20000);
     try {
       report("progress", { jobId, status: "starting", text: "" });
 
