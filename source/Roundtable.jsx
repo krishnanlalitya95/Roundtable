@@ -3066,7 +3066,7 @@ export default function Roundtable(props) {
                     >
                         <div
                             style={{
-                                maxWidth: 760,
+                                maxWidth: 860,
                                 margin: "0 auto",
                                 padding: narrow ? "18px 12px 14px" : "28px 24px 24px",
                                 display: "flex",
