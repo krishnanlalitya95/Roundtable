@@ -90,11 +90,11 @@ const THEME_VARS =
     ".rt-root{--rt-bg:#0C0B14;--rt-side:#0F0E18;--rt-surface:#16151F;--rt-raised:#1F1D2C;--rt-chip:rgba(255,255,255,.055);--rt-chip2:rgba(255,255,255,.09);--rt-seg:#2B2940;" +
     "--rt-line:rgba(255,255,255,.06);--rt-line2:rgba(255,255,255,.12);--rt-text:#F4F2FF;--rt-muted:#A6A1C2;--rt-faint:#716C8E;" +
     "--rt-accent-soft:#9F90FF;--rt-accent-ink:#D2CBFF;--rt-accent-bg:rgba(110,85,245,.17);--rt-amber:#FFB547;--rt-red:#FF6B5B;--rt-green:#4ADE80;" +
-    "--rt-shadow:0 1px 2px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.22);--rt-shadow-lg:0 2px 6px rgba(0,0,0,.35),0 18px 48px rgba(0,0,0,.42);color-scheme:dark}" +
+    "--rt-shadow:0 1px 2px rgba(6,4,22,.45),0 8px 24px rgba(72,52,200,.20);--rt-shadow-lg:0 2px 8px rgba(6,4,22,.5),0 24px 60px rgba(72,52,200,.30);color-scheme:dark}" +
     ".rt-root[data-theme=light]{--rt-bg:#F6F5FB;--rt-side:#EEECF6;--rt-surface:#FFFFFF;--rt-raised:#F2F0FA;--rt-chip:rgba(22,20,42,.05);--rt-chip2:rgba(22,20,42,.09);--rt-seg:#FFFFFF;" +
     "--rt-line:rgba(22,20,42,.07);--rt-line2:rgba(22,20,42,.14);--rt-text:#16142A;--rt-muted:#5D5878;--rt-faint:#8F8AA8;" +
     "--rt-accent-soft:#6E55F5;--rt-accent-ink:#4B36D6;--rt-accent-bg:rgba(110,85,245,.11);--rt-amber:#A8630A;--rt-red:#CF3A2A;--rt-green:#15803D;" +
-    "--rt-shadow:0 1px 2px rgba(22,20,42,.06),0 6px 18px rgba(22,20,42,.06);--rt-shadow-lg:0 2px 6px rgba(22,20,42,.05),0 18px 44px rgba(22,20,42,.11);color-scheme:light}" +
+    "--rt-shadow:0 1px 2px rgba(63,43,181,.07),0 8px 22px rgba(110,85,245,.10);--rt-shadow-lg:0 2px 8px rgba(63,43,181,.07),0 22px 50px rgba(110,85,245,.18);color-scheme:light}" +
     ".rt-root[data-theme=light] .rt-logo-chatgpt{filter:invert(.92)}"
 const IRIS = ["#D2CBFF", "#9F90FF", "#6E55F5", "#3F2BB5"]
 /* global __RT_BUILD__ */
@@ -2884,7 +2884,7 @@ export default function Roundtable(props) {
                     ".airt-logo-btn:hover .m2,.airt-logo-btn:focus-visible .m2{transform:translate(7px,-7px) scale(.82)}" +
                     ".airt-logo-btn:hover .m3,.airt-logo-btn:focus-visible .m3{transform:translate(7px,7px) scale(.82)}" +
                     ".airt-logo-btn:hover .m4,.airt-logo-btn:focus-visible .m4{transform:translate(-7px,7px) scale(.82)}" +
-                    ".airt-tip{position:absolute;left:0;top:calc(100% + 8px);white-space:nowrap;font-size:12px;font-weight:500;color:var(--rt-text);background:var(--rt-surface);border:0;border-radius:10px;box-shadow:var(--rt-shadow-lg);padding:6px 9px;opacity:0;pointer-events:none;transition:opacity .15s ease .25s;z-index:20;box-shadow:0 8px 24px rgba(0,0,0,.4)}" +
+                    ".airt-tip{position:absolute;left:0;top:calc(100% + 8px);white-space:nowrap;font-size:12px;font-weight:500;color:var(--rt-text);background:var(--rt-surface);border:0;border-radius:10px;box-shadow:var(--rt-shadow-lg);padding:6px 9px;opacity:0;pointer-events:none;transition:opacity .15s ease .25s;z-index:20}" +
                     ".airt-logo-btn:hover .airt-tip,.airt-logo-btn:focus-visible .airt-tip{opacity:1}" +
                     "@media (prefers-reduced-motion: reduce){.rt-morph circle{transition:none}}" +
                     ".airt-row:hover{background:var(--rt-raised) !important}.airt-row:hover .airt-x{opacity:1 !important}" +
