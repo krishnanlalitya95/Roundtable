@@ -100,7 +100,7 @@ const IRIS = ["#D2CBFF", "#9F90FF", "#6E55F5", "#3F2BB5"]
 /* global __RT_BUILD__ */
 // Set when app.js is built (source/build.sh); "dev" when run straight from source.
 const BUILD = typeof __RT_BUILD__ !== "undefined" ? __RT_BUILD__ : "dev"
-const HEAD = "'Space Grotesk', Inter, ui-sans-serif, system-ui, sans-serif"
+const HEAD = "'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif"
 const STATUS_LABEL = {
     queued: "Queued",
     opening: "Opening tab…",
@@ -2840,7 +2840,7 @@ export default function Roundtable(props) {
                 flexDirection: "column",
                 background: C.bg,
                 color: C.text,
-                fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif",
+                fontFamily: "'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif",
                 fontSize: 14,
                 overflow: "hidden",
             }}
