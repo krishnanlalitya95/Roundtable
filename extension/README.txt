@@ -1,9 +1,10 @@
-Roundtable Bridge 0.7.0 (desktop Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.8.0 (desktop Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
 2. Open chrome://extensions and switch on "Developer mode" (top right).
-3. Remove the old "AI Roundtable Bridge" if it's there.
+3. Remove any older Roundtable Bridge card first (and the old "AI Roundtable Bridge").
+   Only one copy can have this ID, so an old copy left in place keeps running instead.
 4. Click "Load unpacked" and choose this folder.
    The extension ID will be: lljgobmdnpkllpmfahfccdbnkjemecik
 5. Open https://theroundtable.space (needs https; the site already uses this ID).
@@ -16,6 +17,17 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.8.0
+  Steady link  Roundtable and the extension check in with each other every 20 seconds, and
+               a dropped link comes back by itself in a second or two without the AIs
+               flashing offline.
+  Awake tabs   While Roundtable is open, Chrome's Memory Saver can't put the AI tabs to sleep.
+               A tab that was already asleep shows as asleep, not offline, and wakes when you ask.
+  Updates      After an update, open AI tabs get the new helper straight away, so they don't
+               need reloading by hand.
+  Sign-in      An AI page without its chat box on screen (loading, settings) no longer counts
+               as signed out.
 
 New in 0.7.0
   Finished     A reply counts as finished when the site's own reply buttons (Copy, Redo,
