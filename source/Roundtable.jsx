@@ -3061,11 +3061,12 @@ export default function Roundtable(props) {
                             flex: 1,
                             overflowY: "auto",
                             overflowX: "hidden",
+                            scrollbarGutter: "stable both-edges",
                         }}
                     >
                         <div
                             style={{
-                                maxWidth: 800,
+                                maxWidth: 760,
                                 margin: "0 auto",
                                 padding: narrow ? "18px 12px 14px" : "28px 24px 24px",
                                 display: "flex",
@@ -3104,7 +3105,7 @@ export default function Roundtable(props) {
                             }}
                             className={"rt-composer" + (dragging ? " rt-drag" : "")}
                             style={{
-                                maxWidth: 800,
+                                maxWidth: 860,
                                 boxSizing: "border-box",
                                 margin: "0 auto",
                                 background: C.surface,
