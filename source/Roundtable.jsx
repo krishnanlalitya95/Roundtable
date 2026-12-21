@@ -3061,7 +3061,7 @@ export default function Roundtable(props) {
                             flex: 1,
                             overflowY: "auto",
                             overflowX: "hidden",
-                            scrollbarGutter: "stable both-edges",
+                            scrollbarGutter: narrow ? "auto" : "stable both-edges",
                         }}
                     >
                         <div
