@@ -54,6 +54,43 @@ const SITE_STATE = {
   closed: { text: "Not open", cls: "", action: "Open" },
 };
 
+// Results of each site's Check, kept while the popup is open.
+const checks = {};
+async function runCheck(id) {
+  checks[id] = { busy: true };
+  refresh();
+  const res = await ask({ type: "checkSite", provider: id });
+  checks[id] = res && res.ok ? { items: res.data.items } : { error: (res && res.error) || "Couldn’t check this site." };
+  refresh();
+}
+function checkList(id) {
+  const c = checks[id];
+  if (!c) return null;
+  const box = document.createElement("div");
+  box.className = "check";
+  if (c.busy) {
+    box.textContent = "Checking…";
+    return box;
+  }
+  if (c.error) {
+    box.textContent = c.error;
+    box.classList.add("bad");
+    return box;
+  }
+  for (const it of c.items) {
+    const row = document.createElement("div");
+    row.className = "check-row " + (it.ok === true ? "ok" : it.ok === false ? "bad" : "");
+    const mark = document.createElement("span");
+    mark.className = "mark-i";
+    mark.textContent = it.ok === true ? "✓" : it.ok === false ? "!" : "–";
+    const label = document.createElement("span");
+    label.textContent = it.label + (it.note ? ": " + it.note : "");
+    row.append(mark, label);
+    box.append(row);
+  }
+  return box;
+}
+
 function renderSites(sites) {
   const box = $("sites");
   box.textContent = "";
@@ -82,8 +119,12 @@ function renderSites(sites) {
       else await ask({ type: "openSite", provider: id });
       setTimeout(refresh, 1500);
     });
-    row.append(tint, name, state, act);
+    const check = button(checks[id] && checks[id].busy ? "Checking…" : "Check", "ghost small", () => runCheck(id));
+    check.title = "Look at " + s.name + "’s page and say what Roundtable can find there";
+    row.append(tint, name, state, check, act);
     box.append(row);
+    const list = checkList(id);
+    if (list) box.append(list);
   }
 }
 

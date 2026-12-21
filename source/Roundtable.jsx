@@ -716,9 +716,13 @@ export default function Roundtable(props) {
             } else if (msg.type === "denied") {
                 connRef.current = "denied"
                 setConn("denied")
+            } else if (msg.type === "progress" && msg.beat) {
+                // The AI's tab is still working; nothing new to show yet.
+                updateResult(msg.jobId, msg.provider, { heardAt: Date.now() })
             } else if (msg.type === "progress") {
                 const patch = {
                     status: msg.status,
+                    heardAt: Date.now(),
                 }
                 if (msg.text) patch.text = msg.text
                 if (msg.warning) patch.warning = msg.warning
@@ -1090,8 +1094,38 @@ export default function Roundtable(props) {
     const offlineWhy = (id) => (extDown ? "Roundtable Bridge isn’t connected" : NAME[id] + " is signed out. Click to open it and sign in.")
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.6.0")
+    const hasNew = newerOrSame(extVersion, "0.7.0")
     const canSend = (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
+    // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
+    // send a sign of life every 20 seconds, so three quiet minutes means it was lost.
+    // Older versions send none, so wait for their own 15-minute limit instead.
+    useEffect(() => {
+        const timer = setInterval(() => {
+            const beats = !isRemote && newerOrSame(extVersion, "0.7.0")
+            const now = Date.now()
+            runsRef.current.forEach((run) => {
+                run.targets.forEach((t) => {
+                    const r = run.results[t]
+                    if (!r || !isBusy(r.status)) return
+                    const slow = run.mode === "video" || run.mode === "gif"
+                    const limit = beats ? 3 * 60000 : (slow ? 21 : 16) * 60000
+                    if (now - (r.heardAt || run.at) < limit) return
+                    updateResultIf(run.id, t, r.status, {
+                        status: "error",
+                        error:
+                            "No reply from " +
+                            NAME[t] +
+                            " in " +
+                            Math.round(limit / 60000) +
+                            " minutes, so Roundtable stopped waiting. Open the chat on " +
+                            NAME[t] +
+                            " to see if it answered there.",
+                    })
+                })
+            })
+        }, 15000)
+        return () => clearInterval(timer)
+    }, [extVersion, isRemote, updateResultIf])
     // Checks which AIs are signed in: on connect, every 30 seconds, and when you come back to the tab.
     useEffect(() => {
         if (conn !== "connected" || !newerOrSame(extVersion, "0.6.0")) {
@@ -1212,7 +1246,7 @@ export default function Roundtable(props) {
         const count = proj ? entryCount(proj) : 0
         targets.forEach((t) => {
             const site = ch && ch.site ? ch.site[t] : null
-            const resume = runMode === "chat" && !hasFiles && !!(site && site.url)
+            const resume = !hasFiles && !!(site && site.url)
             const ctx = proj ? contextFor(proj.log, resume ? site.seen || 0 : null) : ""
             perTarget[t] = {
                 prompt: (ctx ? ctx + "\n\n---\n\n" : "") + base + (proj ? LOG_ASK : ""),
@@ -1917,6 +1951,21 @@ export default function Roundtable(props) {
         )
     }
 
+    const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "")
+    const toggleNav = () => (narrow ? setNavOpen((v) => !v) : setNavCollapsed((v) => !v))
+    const toggleRef = useRef(toggleNav)
+    toggleRef.current = toggleNav
+    // Cmd+B on a Mac, Ctrl+B elsewhere, shows or hides the side list.
+    useEffect(() => {
+        const onKey = (e) => {
+            if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "B")) {
+                e.preventDefault()
+                toggleRef.current()
+            }
+        }
+        window.addEventListener("keydown", onKey)
+        return () => window.removeEventListener("keydown", onKey)
+    }, [])
     // The side list: New chat, chats outside projects, then each project with its chats.
     const renderSideNav = () => {
         const byRecent = (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
@@ -2576,6 +2625,18 @@ export default function Roundtable(props) {
                     "@keyframes airtPulse{0%,100%{opacity:.35}50%{opacity:1}}" +
                     ".airt-btn{transition:border-color .15s ease,color .15s ease,background .15s ease}" +
                     ".airt-noscroll{scrollbar-width:none}.airt-noscroll::-webkit-scrollbar{display:none}" +
+                    ".airt-logo-btn{position:relative;display:grid;place-items:center;width:36px;height:36px;margin:-7px;padding:0;border:0;border-radius:10px;background:transparent;cursor:pointer}" +
+                    ".airt-logo-btn:hover,.airt-logo-btn:focus-visible{background:#1C1A2A}" +
+                    ".rt-morph{overflow:visible;display:block}.rt-morph circle{transform-box:fill-box;transform-origin:center;transition:transform .28s cubic-bezier(.4,0,.2,1)}" +
+                    ".rt-morph .rail{opacity:0;transition:opacity .25s ease}" +
+                    ".airt-logo-btn:hover .rail,.airt-logo-btn:focus-visible .rail{opacity:1}" +
+                    ".airt-logo-btn:hover .m1,.airt-logo-btn:focus-visible .m1{transform:translate(-8px,-6px) scale(.55)}" +
+                    ".airt-logo-btn:hover .m2,.airt-logo-btn:focus-visible .m2{transform:translate(6px,-6px) scale(.55)}" +
+                    ".airt-logo-btn:hover .m3,.airt-logo-btn:focus-visible .m3{transform:translate(6px,6px) scale(.55)}" +
+                    ".airt-logo-btn:hover .m4,.airt-logo-btn:focus-visible .m4{transform:translate(-8px,6px) scale(.55)}" +
+                    ".airt-tip{position:absolute;left:0;top:calc(100% + 8px);white-space:nowrap;font-size:12px;font-weight:500;color:#F4F2FF;background:#1C1A2A;border:1px solid #3A3558;border-radius:8px;padding:6px 9px;opacity:0;pointer-events:none;transition:opacity .15s ease .25s;z-index:20;box-shadow:0 8px 24px rgba(0,0,0,.4)}" +
+                    ".airt-logo-btn:hover .airt-tip,.airt-logo-btn:focus-visible .airt-tip{opacity:1}" +
+                    "@media (prefers-reduced-motion: reduce){.rt-morph circle,.rt-morph .rail{transition:none}}" +
                     ".airt-row:hover{background:#1C1A2A !important}.airt-row:hover .airt-x{opacity:1 !important}" +
                     ".airt-btn:focus-visible,.airt-row:focus-visible,button:focus-visible{outline:2px solid #9F90FF;outline-offset:2px}" +
                     ".airt-scroll::-webkit-scrollbar{width:10px}.airt-scroll::-webkit-scrollbar-thumb{background:#26233A;border-radius:10px;border:3px solid #0C0B14}" +
@@ -2606,32 +2667,42 @@ export default function Roundtable(props) {
                 >
                     {(() => {
                         const shown = narrow ? navOpen : !navCollapsed
+                        const label = shown ? "Hide chats" : "Show chats"
                         return (
                             <button
-                                className="airt-btn airt-icon"
-                                onClick={() => (narrow ? setNavOpen((v) => !v) : setNavCollapsed((v) => !v))}
-                                aria-label={shown ? "Hide chats" : "Show chats"}
-                                title={shown ? "Hide chats" : "Show chats"}
+                                className="airt-logo-btn"
+                                onClick={toggleNav}
+                                aria-label={label}
                                 aria-expanded={shown}
-                                style={{ ...smallBtn, padding: 7 }}
+                                aria-keyshortcuts="Meta+B Control+B"
                             >
-                                <svg
-                                    width="16"
-                                    height="16"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2"
-                                    strokeLinecap="round"
-                                    aria-hidden="true"
-                                >
-                                    <rect x="3" y="4" width="18" height="16" rx="3" />
-                                    <path d="M9 4v16" />
-                                </svg>
+                                {running ? (
+                                    <Block size={22} state="thinking" />
+                                ) : (
+                                    <svg className="rt-morph" viewBox="0 0 100 100" width="22" height="22" aria-hidden="true">
+                                        <rect
+                                            className="rail"
+                                            x="6"
+                                            y="6"
+                                            width="88"
+                                            height="88"
+                                            rx="22"
+                                            fill="none"
+                                            stroke="#9F90FF"
+                                            strokeWidth="7"
+                                        />
+                                        {BLOCK_POS.map(([x, y], i) => (
+                                            <circle key={i} className={"m" + (i + 1)} cx={x} cy={y} r="19" fill={IRIS[i]} />
+                                        ))}
+                                    </svg>
+                                )}
+                                <span className="airt-tip" role="tooltip">
+                                    {label}
+                                    <span style={{ color: C.faint, marginLeft: 8 }}>{isMac ? "⌘B" : "Ctrl+B"}</span>
+                                </span>
                             </button>
                         )
                     })()}
-                    <Block size={22} state={running ? "thinking" : "still"} />
                     <div
                         style={{
                             fontSize: 18,
@@ -3000,7 +3071,9 @@ export default function Roundtable(props) {
                                                 color: "#FFB547",
                                             }}
                                         >
-                                            Update Roundtable Bridge to 0.6.0: it fixes AIs dropping out and answers being cut short.
+                                            {"This browser is running Roundtable Bridge " +
+                                                extVersion +
+                                                ". Install 0.7.0 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>

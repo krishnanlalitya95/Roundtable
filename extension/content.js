@@ -111,9 +111,14 @@
     "[data-testid*='reasoning' i]",
     "[class*='reasoning' i]",
     "model-thoughts",
+    "thinking-overlay",
     "[data-test-id*='thought' i]",
+    // Screen-reader labels such as Gemini's "Gemini said".
+    ".cdk-visually-hidden",
+    "[class*='visually-hidden' i]",
+    "[class*='screen-reader' i]",
   ];
-  const UI_LINES = /^(copy|edit|retry|share|good response|bad response|show thinking|hide thinking|thinking…?|thought for .*|searched( the web)?.*|sources)$/i;
+  const UI_LINES = /^(copy|edit|retry|redo|share|good response|bad response|show thinking|hide thinking|thinking…?|thought for .*|searched( the web)?.*|sources|(gemini|chatgpt|claude|muse|you) said)$/i;
   function answerText(el) {
     let text = el.innerText || "";
     for (const sel of NOT_ANSWER) {
@@ -152,6 +157,53 @@
   function isGenerating() {
     if (P.streaming && document.querySelector(P.streaming)) return true;
     return !!first(P.stop);
+  }
+
+  // Signed out: a Log in button or page, not just a missing chat box, because
+  // ChatGPT shows a guest chat box to people who aren't signed in.
+  function signedOut() {
+    if (P.signedOutPath && new RegExp(P.signedOutPath).test(location.pathname)) return true;
+    if (first(P.signedOut || [])) return true;
+    if (P.signedOutLabels && P.signedOutLabels.length) {
+      const want = P.signedOutLabels.map((l) => l.toLowerCase());
+      for (const el of document.querySelectorAll("button, a, [role='button']")) {
+        const label = (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
+        if (want.includes(label) && visible(el)) return true;
+      }
+    }
+    if (P.signedOutText) {
+      const text = ((document.querySelector("main") || document.body).innerText || "").slice(0, 4000);
+      if (text.includes(P.signedOutText)) return true;
+    }
+    return false;
+  }
+
+  // The reply's own buttons (Copy, Redo and the like) appear when it's finished.
+  // They sit near the reply, not always inside it, so look further up, but
+  // never in a block that holds another reply.
+  function replyFinished(el) {
+    if (!el || !(P.done && P.done.length)) return false;
+    let node = el;
+    // Gemini keeps them about twelve levels above the reply text, so climb far enough.
+    for (let i = 0; i < 16 && node && node !== document.body; i++, node = node.parentElement) {
+      let replies = 0;
+      for (const s of P.responses) {
+        try {
+          replies = Math.max(replies, node.querySelectorAll(s).length + (node.matches(s) ? 1 : 0));
+        } catch (e) {}
+      }
+      if (replies > 1) return false;
+      for (const s of P.done) {
+        let hits = [];
+        try {
+          hits = Array.from(node.querySelectorAll(s));
+        } catch (e) {
+          continue;
+        }
+        if (hits.some(visible)) return true;
+      }
+    }
+    return false;
   }
 
   async function waitFor(fn, timeoutMs, stepMs = 250) {
@@ -403,6 +455,23 @@
     }
   }
 
+  // Some sites (Gemini) show pictures from a short-lived in-page address that can't
+  // be downloaded. The picture on screen is still the full image, so copy it.
+  function copyDrawn(img) {
+    if (!img || !img.complete || !img.naturalWidth) return null;
+    try {
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext("2d").drawImage(img, 0, 0);
+      const png = c.toDataURL("image/png");
+      const data = png.length < MAX_MEDIA_BYTES * 1.37 ? png : c.toDataURL("image/jpeg", 0.92);
+      return data.length < MAX_MEDIA_BYTES * 1.37 ? data : null;
+    } catch (e) {
+      return null; // drawn from another site without permission
+    }
+  }
+
   function lastTurn() {
     const turns = allOf(P.responseTurns);
     if (turns.length) return turns[turns.length - 1];
@@ -421,7 +490,7 @@
       const h = img.naturalHeight || img.height || 0;
       if (w < 120 && h < 120) return; // icons and avatars
       seen.add(src);
-      found.push({ kind: /\.gif(\?|$)/i.test(src) ? "gif" : "image", url: src, alt: img.alt || "" });
+      found.push({ kind: /\.gif(\?|$)/i.test(src) ? "gif" : "image", url: src, alt: img.alt || "", img });
     });
     turn.querySelectorAll("video").forEach((v) => {
       const src = v.currentSrc || v.src || (v.querySelector("source") || {}).src || "";
@@ -447,7 +516,7 @@
     for (const m of list.slice(0, 12)) {
       const item = { kind: m.kind, name: m.alt || "", url: /^https:\/\//.test(m.url) ? m.url : "" };
       if ((m.kind === "image" || m.kind === "gif") && images < 6) {
-        const data = await grab(m.url);
+        const data = (await grab(m.url)) || copyDrawn(m.img);
         if (data) {
           item.data = data;
           images += 1;
@@ -468,11 +537,15 @@
     busy = true;
     const warnings = [];
     const warn = () => (warnings.length ? warnings.join(" ") : undefined);
+    // Tells Roundtable every 20 seconds that this tab is still working, so it can
+    // tell a slow answer from one that was lost.
+    const beat = setInterval(() => report("progress", { jobId, beat: true }), 20000);
     try {
       report("progress", { jobId, status: "starting", text: "" });
 
       // Wait for the page to be ready (signed-in composer present).
-      await waitFor(() => first(P.input), 20000);
+      await waitFor(() => first(P.input) || signedOut(), 20000);
+      if (signedOut()) throw new Error(`You’re signed out of ${P.name}. Sign in on ${P.host} in this browser, then send again.`);
 
       if (model && model.toLowerCase() !== "auto") {
         const w = await selectModel(model);
@@ -542,6 +615,8 @@
         emptyTicks = 0;
         if (generating) continue;
         stableTicks += 1;
+        // The site's own sign: the reply's buttons are showing and nothing is being written.
+        if (replyFinished(lastResponseEl()) && (!wantsMedia || media.length) && stableTicks >= 1) break;
         // Once the stop button has come and gone, a few quiet seconds mean it's finished.
         // Without that signal (it moved, or the site never showed one), wait longer,
         // since a model may pause while it searches or thinks.
@@ -556,6 +631,7 @@
     } catch (e) {
       report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
     } finally {
+      clearInterval(beat);
       busy = false;
     }
   }
@@ -763,11 +839,56 @@
     };
   }
 
+  // ---------- Site check, for the popup's Check button ----------
+  // Only looks: it types, clicks and sends nothing.
+  async function checkSite() {
+    await waitFor(() => first(P.input) || signedOut(), 8000, 400);
+    const out = signedOut();
+    const items = [{ label: "Signed in", ok: !out, note: out ? `Sign in on ${P.host} in this browser.` : "" }];
+    if (out) return { items };
+    const box = first(P.input);
+    items.push({ label: "Chat box", ok: !!box, note: box ? "" : "The chat box moved or was renamed on the site." });
+    if (P.modelButton && P.modelButton.length) {
+      const m = first(P.modelButton);
+      items.push({ label: "Model picker", ok: !!m, note: m ? "" : "Roundtable will use the site’s current model." });
+    }
+    if (P.toolsButton && P.toolsButton.length) {
+      const t = first(P.toolsButton);
+      items.push({ label: "Tools menu", ok: !!t, note: t ? "" : "Image, video and canvas modes may not switch on." });
+    }
+    const replies = responses();
+    if (replies.length) {
+      const last = replies[replies.length - 1];
+      const text = answerText(last);
+      items.push({ label: "Reading replies", ok: !!text || mediaIn(lastTurn()).length > 0, note: text ? "Last reply starts “" + text.replace(/\s+/g, " ").slice(0, 50) + "…”" : "A reply is on the page but Roundtable read no text from it." });
+      const pics = mediaIn(lastTurn()).filter((m) => m.kind === "image" || m.kind === "gif");
+      if (pics.length) {
+        const packed = await packMedia(pics);
+        const got = packed.filter((m) => m.data).length;
+        items.push({ label: "Copying pictures", ok: got === pics.length, note: got + " of " + pics.length + " copied" });
+      }
+      if (P.done && P.done.length) {
+        const fin = replyFinished(last);
+        items.push({ label: "Finished-reply sign", ok: fin, note: fin ? "" : "Roundtable will fall back to waiting for the text to stop changing." });
+      }
+    } else {
+      items.push({ label: "Reading replies", ok: null, note: "Open a chat that has a reply to check this." });
+    }
+    return { items };
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return;
     if (msg.type === "ping") {
-      sendResponse({ ok: true, provider: providerId, signedIn: !!first(P.input) });
+      sendResponse({ ok: true, provider: providerId, signedIn: !signedOut() && !!first(P.input) });
       return;
+    }
+    if (msg.type === "check") {
+      checkSite().then(
+        (data) => sendResponse({ ok: true, data }),
+        (e) => sendResponse({ ok: false, error: e.message || String(e) })
+      );
+      return true;
     }
     if (msg.type === "run") {
       sendResponse({ ok: true });

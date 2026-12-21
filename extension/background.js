@@ -259,7 +259,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
   port.onMessage.addListener(async (msg) => {
     if (!(await allowed)) return;
     if (msg.type === "hello") {
-      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites"] });
+      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites", "beat", "check"] });
     } else if (msg.type === "run" && msg.jobId && typeof msg.prompt === "string") {
       jobs.set(msg.jobId, port);
       const files = cleanFiles(msg.files);
@@ -444,6 +444,13 @@ async function handlePopup(msg) {
     const id = await ensureTab(msg.provider, { newChat: false });
     await chrome.tabs.update(id, { active: true });
     return { ok: true };
+  }
+  if (msg.type === "checkSite" && AIRT_PROVIDERS[msg.provider]) {
+    // Opens the AI's own page in a background tab if none is open, then looks.
+    const id = await ensureTab(msg.provider, { newChat: false });
+    await ensureContentScript(id);
+    const res = await chrome.tabs.sendMessage(id, { type: "check" });
+    return res || { ok: false, error: "The page didn’t answer." };
   }
   if (msg.type === "openRoundtable") {
     const { home } = await handlePopup({ type: "status" });
