@@ -3247,7 +3247,7 @@ function EmptyState(props) {
     const steps = [
         ["Install the extension", "Load the Roundtable Bridge folder in chrome://extensions with Developer mode on."],
         ["Sign in once", "Open ChatGPT, Claude, Gemini and Muse in this browser and sign in to each."],
-        ["Pick and ask", "Choose who answers and which model, then send. Replies appear side by side."],
+        ["Pick and ask", "Pick an AI and its model, then send. Turn on Compare to ask several: you get one reply with a tab for each AI, named under its answer."],
     ]
     return (
         <div
@@ -3278,8 +3278,8 @@ function EmptyState(props) {
                     lineHeight: 1.6,
                 }}
             >
-                Your Claude, ChatGPT, Gemini and Muse accounts, working from one box. Send to one or all of them, then pass an answer to
-                another for a second opinion.
+                Your Claude, ChatGPT, Gemini and Muse accounts, working from one box. Ask one AI, or turn on Compare to ask several and
+                switch between their answers with tabs.
             </div>
             {narrow && conn !== "connected" && (
                 <div
