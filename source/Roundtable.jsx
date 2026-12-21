@@ -1168,7 +1168,7 @@ export default function Roundtable(props) {
     const offlineWhy = (id) => (extDown ? "Roundtable Bridge isn’t connected" : NAME[id] + " is signed out. Click to open it and sign in.")
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.8.0")
+    const hasNew = newerOrSame(extVersion, "0.8.1")
     const canSend = (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
     // send a sign of life every 20 seconds, so three quiet minutes means it was lost.
@@ -3046,7 +3046,7 @@ export default function Roundtable(props) {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.8.0 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.8.1 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
