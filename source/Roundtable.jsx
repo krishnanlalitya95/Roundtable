@@ -27,6 +27,7 @@ import {
     splitLogLine,
     whoAmI,
     writeLog,
+    readRepoFile,
 } from "./projects.js"
 const PROVIDERS = [
     {
@@ -89,11 +90,11 @@ const THEME_VARS =
     ".rt-root{--rt-bg:#0C0B14;--rt-side:#0F0E18;--rt-surface:#16151F;--rt-raised:#1F1D2C;--rt-chip:rgba(255,255,255,.055);--rt-chip2:rgba(255,255,255,.09);--rt-seg:#2B2940;" +
     "--rt-line:rgba(255,255,255,.06);--rt-line2:rgba(255,255,255,.12);--rt-text:#F4F2FF;--rt-muted:#A6A1C2;--rt-faint:#716C8E;" +
     "--rt-accent-soft:#9F90FF;--rt-accent-ink:#D2CBFF;--rt-accent-bg:rgba(110,85,245,.17);--rt-amber:#FFB547;--rt-red:#FF6B5B;--rt-green:#4ADE80;" +
-    "--rt-shadow:0 1px 2px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.22);--rt-shadow-lg:0 2px 6px rgba(0,0,0,.35),0 18px 48px rgba(0,0,0,.42);color-scheme:dark}" +
+    "--rt-shadow:0 1px 2px rgba(6,4,22,.45),0 8px 24px rgba(72,52,200,.20);--rt-shadow-lg:0 2px 8px rgba(6,4,22,.5),0 24px 60px rgba(72,52,200,.30);color-scheme:dark}" +
     ".rt-root[data-theme=light]{--rt-bg:#F6F5FB;--rt-side:#EEECF6;--rt-surface:#FFFFFF;--rt-raised:#F2F0FA;--rt-chip:rgba(22,20,42,.05);--rt-chip2:rgba(22,20,42,.09);--rt-seg:#FFFFFF;" +
     "--rt-line:rgba(22,20,42,.07);--rt-line2:rgba(22,20,42,.14);--rt-text:#16142A;--rt-muted:#5D5878;--rt-faint:#8F8AA8;" +
     "--rt-accent-soft:#6E55F5;--rt-accent-ink:#4B36D6;--rt-accent-bg:rgba(110,85,245,.11);--rt-amber:#A8630A;--rt-red:#CF3A2A;--rt-green:#15803D;" +
-    "--rt-shadow:0 1px 2px rgba(22,20,42,.06),0 6px 18px rgba(22,20,42,.06);--rt-shadow-lg:0 2px 6px rgba(22,20,42,.05),0 18px 44px rgba(22,20,42,.11);color-scheme:light}" +
+    "--rt-shadow:0 1px 2px rgba(63,43,181,.07),0 8px 22px rgba(110,85,245,.10);--rt-shadow-lg:0 2px 8px rgba(63,43,181,.07),0 22px 50px rgba(110,85,245,.18);color-scheme:light}" +
     ".rt-root[data-theme=light] .rt-logo-chatgpt{filter:invert(.92)}"
 const IRIS = ["#D2CBFF", "#9F90FF", "#6E55F5", "#3F2BB5"]
 /* global __RT_BUILD__ */
@@ -500,6 +501,8 @@ export default function Roundtable(props) {
     const [mode, setMode] = useState("chat")
     const [modePicks, setModePicks] = useState({})
     const [files, setFiles] = useState([])
+    const [viewing, setViewing] = useState(null) // a file open in the viewer
+    const fileDataRef = useRef({}) // run id -> the uploaded files' contents, kept for this visit
     const [fileNote, setFileNote] = useState("")
     const [dragging, setDragging] = useState(false)
     const fileInputRef = useRef(null)
@@ -576,7 +579,7 @@ export default function Roundtable(props) {
             setChats(s.chats)
             chatsRef.current = s.chats
         }
-        if (typeof s.activeChat === "string") setActiveChat(s.activeChat)
+        // Opening Roundtable always starts on a new chat; past chats stay in the side list.
         if (typeof s.navCollapsed === "boolean") setNavCollapsed(s.navCollapsed)
         if (s.theme === "light" || s.theme === "dark") setTheme(s.theme)
         if (typeof s.ghToken === "string") setGhToken(s.ghToken)
@@ -917,6 +920,7 @@ export default function Roundtable(props) {
             const relay = relayRef.current
             const viaMac = !port && !!relay && relay.joined
             const id = (opts && (opts.id || opts.appendTo)) || newId()
+            if (opts && opts.files && opts.files.length) fileDataRef.current[id] = opts.files.map((f) => f.data)
             const runMode = (opts && opts.mode) || "chat"
             const runFiles = (opts && opts.files) || []
             const modelFor = (t) => (opts && opts.models && opts.models[t]) || pickFor(runMode, t)
@@ -1168,7 +1172,7 @@ export default function Roundtable(props) {
     const offlineWhy = (id) => (extDown ? "Roundtable Bridge isn’t connected" : NAME[id] + " is signed out. Click to open it and sign in.")
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.8.1")
+    const hasNew = newerOrSame(extVersion, "0.9.0")
     const canSend = (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
     // send a sign of life every 20 seconds, so three quiet minutes means it was lost.
@@ -1769,7 +1773,34 @@ export default function Roundtable(props) {
                 >
                     {text || (r.status === "error" ? r.error : "…")}
                 </div>
-                {r.media && r.media.length > 0 && <MediaList media={r.media} chatUrl={link} />}
+                {r.media && r.media.length > 0 && <MediaList media={r.media} chatUrl={link} onOpen={setViewing} />}
+                {(!r.media || !r.media.some((m) => m.data)) &&
+                    Array.isArray(r.generated) &&
+                    r.generated.length > 0 &&
+                    (() => {
+                        const proj = run.projectId ? projects.find((p) => p.id === run.projectId) : null
+                        if (!proj || !proj.repo || !ghToken) return null
+                        return (
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "0 14px 12px" }}>
+                                {r.generated.map((path) => {
+                                    const name = path.split("/").pop()
+                                    return (
+                                        <button
+                                            key={path}
+                                            className="rt-file"
+                                            title={"Open " + name}
+                                            onClick={() =>
+                                                setViewing({ name, load: () => readRepoFile(ghToken, proj.repo, path, guessMime(name)) })
+                                            }
+                                        >
+                                            <FileIcon />
+                                            <span>{name}</span>
+                                        </button>
+                                    )
+                                })}
+                            </div>
+                        )
+                    })()}
                 {r.warning && <div style={{ padding: "0 16px 8px", fontSize: 12, color: C.amber }}>{r.warning}</div>}
                 <div
                     style={{
@@ -1868,10 +1899,7 @@ export default function Roundtable(props) {
         const others = PROVIDERS.filter((p) => run.targets.indexOf(p.id) < 0 && !!allowedModels(run.mode || "chat", p.id) && !offline(p.id))
         const canAsk = !(run.files && run.files.length) && others.length > 0
         const many = run.targets.length > 1
-        const label = [
-            run.mode && run.mode !== "chat" ? (MODES.find((m) => m.id === run.mode) || { label: "" }).label : "",
-            run.files && run.files.length ? "Files: " + run.files.map((f) => f.name).join(", ") : "",
-        ]
+        const label = [run.mode && run.mode !== "chat" ? (MODES.find((m) => m.id === run.mode) || { label: "" }).label : ""]
             .filter(Boolean)
             .join(" · ")
         return (
@@ -1889,6 +1917,32 @@ export default function Roundtable(props) {
                     >
                         {run.shown}
                         {label && <div style={{ marginTop: 6, fontSize: 12, color: C.muted, whiteSpace: "normal" }}>{label}</div>}
+                        {run.files && run.files.length > 0 && (
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8, whiteSpace: "normal" }}>
+                                {run.files.map((f, i) => {
+                                    const data = (fileDataRef.current[run.id] || [])[i]
+                                    const proj = run.projectId ? projects.find((p) => p.id === run.projectId) : null
+                                    const load =
+                                        !data && f.path && proj && proj.repo && ghToken
+                                            ? () => readRepoFile(ghToken, proj.repo, f.path, f.type || guessMime(f.name))
+                                            : null
+                                    const can = !!data || !!load
+                                    return (
+                                        <button
+                                            key={i}
+                                            className="rt-file"
+                                            disabled={!can}
+                                            title={can ? "Open " + f.name : f.name + " (kept for the visit it was sent in)"}
+                                            onClick={() => can && setViewing({ name: f.name, type: f.type, data, load })}
+                                            style={{ cursor: can ? "pointer" : "default", opacity: can ? 1 : 0.7 }}
+                                        >
+                                            <FileIcon />
+                                            <span>{f.name}</span>
+                                        </button>
+                                    )
+                                })}
+                            </div>
+                        )}
                     </div>
                 </div>
                 <div style={{ background: C.surface, borderRadius: 22, minWidth: 0, overflow: "hidden", boxShadow: C.shadow }}>
@@ -2309,79 +2363,97 @@ export default function Roundtable(props) {
                     )
                 })}
                 <div style={{ flex: 1 }} />
-                <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "16px 6px 2px" }}>
-                    <div
-                        role="radiogroup"
-                        aria-label="Appearance"
-                        style={{ display: "flex", padding: 3, borderRadius: 999, background: C.chip }}
-                    >
-                        {[
-                            [
-                                "light",
-                                "Light",
-                                "M12 3v2M12 19v2M5 12H3M21 12h-2M6.3 6.3 4.9 4.9M19.1 19.1l-1.4-1.4M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
-                            ],
-                            ["dark", "Dark", "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"],
-                        ].map(([id, label, d]) => (
-                            <button
-                                key={id}
-                                role="radio"
-                                aria-checked={theme === id}
-                                onClick={() => setTheme(id)}
-                                style={{
-                                    flex: 1,
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    gap: 6,
-                                    height: 32,
-                                    border: 0,
-                                    borderRadius: 999,
-                                    background: theme === id ? "var(--rt-seg)" : "transparent",
-                                    boxShadow: theme === id ? C.shadow : "none",
-                                    color: theme === id ? C.text : C.muted,
-                                    font: "inherit",
-                                    fontSize: 12,
-                                    fontWeight: 550,
-                                    cursor: "pointer",
-                                }}
-                            >
-                                <svg
-                                    width="14"
-                                    height="14"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    aria-hidden="true"
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "14px 8px 4px" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                        <div
+                            role="radiogroup"
+                            aria-label="Appearance"
+                            style={{ display: "flex", padding: 2, borderRadius: 999, background: C.chip }}
+                        >
+                            {[
+                                [
+                                    "light",
+                                    "Light",
+                                    "M12 3v2M12 19v2M5 12H3M21 12h-2M6.3 6.3 4.9 4.9M19.1 19.1l-1.4-1.4M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+                                ],
+                                ["dark", "Dark", "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"],
+                            ].map(([id, label, d]) => (
+                                <button
+                                    key={id}
+                                    role="radio"
+                                    aria-checked={theme === id}
+                                    aria-label={label}
+                                    title={label}
+                                    onClick={() => setTheme(id)}
+                                    style={{
+                                        display: "grid",
+                                        placeItems: "center",
+                                        width: 30,
+                                        height: 26,
+                                        border: 0,
+                                        borderRadius: 999,
+                                        background: theme === id ? "var(--rt-seg)" : "transparent",
+                                        boxShadow: theme === id ? C.shadow : "none",
+                                        color: theme === id ? C.text : C.faint,
+                                        cursor: "pointer",
+                                        padding: 0,
+                                    }}
                                 >
-                                    <path d={d} />
-                                </svg>
-                                {label}
-                            </button>
-                        ))}
-                    </div>
-                    <div style={{ padding: "0 6px", fontSize: 11, lineHeight: 1.6, color: C.faint }}>
-                        <div>{"Build " + BUILD + (extVersion ? " · Bridge " + extVersion : "")}</div>
-                        <div style={{ color: C.muted }}>
-                            {"Designed with "}
-                            <svg
-                                width="12"
-                                height="12"
-                                viewBox="0 0 24 24"
-                                aria-label="love"
-                                role="img"
-                                style={{ verticalAlign: "-1px", fill: "#6E55F5" }}
-                            >
-                                <path d="M12 21.4 10.6 20C5.4 15.4 2 12.3 2 8.5 2 5.4 4.4 3 7.5 3c1.7 0 3.4.8 4.5 2.1C13.1 3.8 14.8 3 16.5 3 19.6 3 22 5.4 22 8.5c0 3.8-3.4 6.9-8.6 11.5L12 21.4z" />
-                            </svg>
-                            {" By "}
-                            <span style={{ color: C.text, fontWeight: 650 }}>Lalitya Krishnan</span>
+                                    <svg
+                                        width="14"
+                                        height="14"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        aria-hidden="true"
+                                    >
+                                        <path d={d} />
+                                    </svg>
+                                </button>
+                            ))}
                         </div>
-                        <div>© 2026 All rights reserved</div>
-                        <div>AI logos belong to their owners and are shown only to tell the AIs apart.</div>
+                        <span className="rt-info" tabIndex={0} role="button" aria-label="About the AI logos">
+                            <svg
+                                width="15"
+                                height="15"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                aria-hidden="true"
+                            >
+                                <circle cx="12" cy="12" r="9" />
+                                <path d="M12 11v5M12 8h.01" />
+                            </svg>
+                            <span className="rt-info-tip" role="tooltip">
+                                AI logos belong to their owners and are shown only to tell the AIs apart.
+                            </span>
+                        </span>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: C.muted, whiteSpace: "nowrap" }}>
+                        {"Designed with "}
+                        <svg
+                            width="11"
+                            height="11"
+                            viewBox="0 0 24 24"
+                            aria-label="love"
+                            role="img"
+                            style={{ verticalAlign: "-1px", fill: "#6E55F5" }}
+                        >
+                            <path d="M12 21.4 10.6 20C5.4 15.4 2 12.3 2 8.5 2 5.4 4.4 3 7.5 3c1.7 0 3.4.8 4.5 2.1C13.1 3.8 14.8 3 16.5 3 19.6 3 22 5.4 22 8.5c0 3.8-3.4 6.9-8.6 11.5L12 21.4z" />
+                        </svg>
+                        {" by "}
+                        <span style={{ color: C.text, fontWeight: 650 }}>Lalitya Krishnan</span>
+                    </div>
+                    <div
+                        style={{ fontSize: 11, color: C.faint }}
+                        title={extVersion ? "Roundtable Bridge " + extVersion : "Roundtable Bridge not connected"}
+                    >
+                        {"© 2026 · Build " + BUILD}
                     </div>
                 </div>
             </nav>
@@ -2783,10 +2855,14 @@ export default function Roundtable(props) {
             </svg>
             <style>
                 {THEME_VARS +
+                    VIEWER_CSS +
                     BRAND_CSS +
                     "@keyframes airtPulse{0%,100%{opacity:.35}50%{opacity:1}}" +
                     ".airt-btn{transition:border-color .15s ease,color .15s ease,background .15s ease}" +
                     ".airt-noscroll{scrollbar-width:none}.airt-noscroll::-webkit-scrollbar{display:none}" +
+                    ".rt-info{position:relative;display:grid;place-items:center;width:26px;height:26px;border-radius:999px;color:var(--rt-faint);cursor:default}.rt-info:hover,.rt-info:focus-visible{color:var(--rt-text);background:var(--rt-chip)}" +
+                    ".rt-info-tip{position:absolute;right:0;bottom:calc(100% + 8px);width:200px;font-size:11.5px;line-height:1.45;color:var(--rt-text);background:var(--rt-surface);box-shadow:var(--rt-shadow-lg);border-radius:12px;padding:9px 11px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:30}" +
+                    ".rt-info:hover .rt-info-tip,.rt-info:focus-visible .rt-info-tip{opacity:1}" +
                     ".rt-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}" +
                     ".rt-round{width:36px;height:36px;flex-shrink:0;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);display:grid;place-items:center;cursor:pointer;transition:background .15s,color .15s}" +
                     ".rt-round:hover{background:var(--rt-chip2);color:var(--rt-text)}.rt-round:disabled{opacity:.4;cursor:default}" +
@@ -2808,7 +2884,7 @@ export default function Roundtable(props) {
                     ".airt-logo-btn:hover .m2,.airt-logo-btn:focus-visible .m2{transform:translate(7px,-7px) scale(.82)}" +
                     ".airt-logo-btn:hover .m3,.airt-logo-btn:focus-visible .m3{transform:translate(7px,7px) scale(.82)}" +
                     ".airt-logo-btn:hover .m4,.airt-logo-btn:focus-visible .m4{transform:translate(-7px,7px) scale(.82)}" +
-                    ".airt-tip{position:absolute;left:0;top:calc(100% + 8px);white-space:nowrap;font-size:12px;font-weight:500;color:var(--rt-text);background:var(--rt-surface);border:0;border-radius:10px;box-shadow:var(--rt-shadow-lg);padding:6px 9px;opacity:0;pointer-events:none;transition:opacity .15s ease .25s;z-index:20;box-shadow:0 8px 24px rgba(0,0,0,.4)}" +
+                    ".airt-tip{position:absolute;left:0;top:calc(100% + 8px);white-space:nowrap;font-size:12px;font-weight:500;color:var(--rt-text);background:var(--rt-surface);border:0;border-radius:10px;box-shadow:var(--rt-shadow-lg);padding:6px 9px;opacity:0;pointer-events:none;transition:opacity .15s ease .25s;z-index:20}" +
                     ".airt-logo-btn:hover .airt-tip,.airt-logo-btn:focus-visible .airt-tip{opacity:1}" +
                     "@media (prefers-reduced-motion: reduce){.rt-morph circle{transition:none}}" +
                     ".airt-row:hover{background:var(--rt-raised) !important}.airt-row:hover .airt-x{opacity:1 !important}" +
@@ -2849,15 +2925,12 @@ export default function Roundtable(props) {
                                 aria-expanded={shown}
                                 aria-keyshortcuts="Meta+B Control+B"
                             >
-                                {running ? (
-                                    <Block size={22} state="thinking" />
-                                ) : (
-                                    <svg className="rt-morph" viewBox="0 0 100 100" width="22" height="22" aria-hidden="true">
-                                        {BLOCK_POS.map(([x, y], i) => (
-                                            <circle key={i} className={"m" + (i + 1)} cx={x} cy={y} r="19" fill={IRIS[i]} />
-                                        ))}
-                                    </svg>
-                                )}
+                                {/* The header mark only moves for the side list (on hover); work in progress shows by each answer. */}
+                                <svg className="rt-morph" viewBox="0 0 100 100" width="22" height="22" aria-hidden="true">
+                                    {BLOCK_POS.map(([x, y], i) => (
+                                        <circle key={i} className={"m" + (i + 1)} cx={x} cy={y} r="19" fill={IRIS[i]} />
+                                    ))}
+                                </svg>
                                 <span className="airt-tip" role="tooltip">
                                     {label}
                                     <span style={{ color: C.faint, marginLeft: 8 }}>{isMac ? "⌘B" : "Ctrl+B"}</span>
@@ -3038,6 +3111,7 @@ export default function Roundtable(props) {
                                         <Chip
                                             key={i + f.name}
                                             label={f.name + " \xb7 " + fmtSize(f.size)}
+                                            onOpen={() => setViewing({ name: f.name, type: f.type, data: f.data })}
                                             onRemove={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
                                         />
                                     ))}
@@ -3046,7 +3120,7 @@ export default function Roundtable(props) {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.8.1 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.9.0 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
@@ -3253,6 +3327,7 @@ export default function Roundtable(props) {
                 </div>
             </div>
             {renderSheets()}
+            {viewing && <FileViewer file={viewing} onClose={() => setViewing(null)} />}
             {showSettings && (
                 <div
                     style={{
@@ -3660,10 +3735,16 @@ function Chip(props) {
             }}
         >
             <span
+                role={props.onOpen ? "button" : undefined}
+                tabIndex={props.onOpen ? 0 : undefined}
+                onClick={props.onOpen}
+                onKeyDown={(e) => props.onOpen && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), props.onOpen())}
+                title={props.onOpen ? "Open" : undefined}
                 style={{
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
+                    cursor: props.onOpen ? "pointer" : "default",
                 }}
             >
                 {props.label}
@@ -3686,74 +3767,494 @@ function Chip(props) {
         </span>
     )
 }
-function MediaList(props) {
+// ---------- Opening files in place ----------
+
+const EXT_KIND = {
+    image: ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "ico", "heic"],
+    video: ["mp4", "webm", "mov", "m4v", "ogv"],
+    audio: ["mp3", "wav", "m4a", "aac", "ogg", "oga", "flac", "opus"],
+    pdf: ["pdf"],
+    html: ["html", "htm"],
+    table: ["csv", "tsv"],
+    markdown: ["md", "markdown", "mdx"],
+    code: [
+        "txt",
+        "json",
+        "js",
+        "jsx",
+        "mjs",
+        "cjs",
+        "ts",
+        "tsx",
+        "py",
+        "css",
+        "scss",
+        "less",
+        "java",
+        "c",
+        "h",
+        "cpp",
+        "hpp",
+        "cs",
+        "go",
+        "rs",
+        "rb",
+        "php",
+        "sh",
+        "bash",
+        "zsh",
+        "yml",
+        "yaml",
+        "xml",
+        "sql",
+        "swift",
+        "kt",
+        "kts",
+        "dart",
+        "lua",
+        "r",
+        "log",
+        "ini",
+        "toml",
+        "cfg",
+        "conf",
+        "env",
+        "gitignore",
+        "dockerfile",
+        "makefile",
+        "vue",
+        "svelte",
+        "graphql",
+        "gql",
+        "ipynb",
+        "rtf",
+        "srt",
+        "vtt",
+    ],
+    office: ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "key", "pages", "numbers"],
+}
+function extOf(name) {
+    const m = /\.([A-Za-z0-9]+)$/.exec(name || "")
+    return m ? m[1].toLowerCase() : (name || "").toLowerCase()
+}
+const MIME = {
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    gif: "image/gif",
+    webp: "image/webp",
+    svg: "image/svg+xml",
+    avif: "image/avif",
+    mp4: "video/mp4",
+    webm: "video/webm",
+    mov: "video/quicktime",
+    m4v: "video/mp4",
+    mp3: "audio/mpeg",
+    wav: "audio/wav",
+    m4a: "audio/mp4",
+    ogg: "audio/ogg",
+    pdf: "application/pdf",
+    html: "text/html",
+    htm: "text/html",
+    csv: "text/csv",
+    md: "text/markdown",
+    json: "application/json",
+}
+function guessMime(name) {
+    return MIME[extOf(name)] || ""
+}
+function mimeOf(file) {
+    if (file.type) return file.type.toLowerCase()
+    const m = /^data:([^;,]+)/.exec(file.data || "")
+    return m ? m[1].toLowerCase() : ""
+}
+function viewKind(file) {
+    const ext = extOf(file.name)
+    const mime = mimeOf(file)
+    for (const k of Object.keys(EXT_KIND)) if (EXT_KIND[k].includes(ext)) return k
+    if (mime.startsWith("image/")) return "image"
+    if (mime.startsWith("video/")) return "video"
+    if (mime.startsWith("audio/")) return "audio"
+    if (mime === "application/pdf") return "pdf"
+    if (mime === "text/html") return "html"
+    if (mime === "text/csv") return "table"
+    if (mime === "text/markdown") return "markdown"
+    if (mime.startsWith("text/") || /json|javascript|xml|yaml/.test(mime)) return "code"
+    if (/officedocument|msword|ms-excel|ms-powerpoint|opendocument/.test(mime)) return "office"
+    return "other"
+}
+function dataToBlob(data) {
+    const comma = data.indexOf(",")
+    const head = data.slice(0, comma)
+    const body = data.slice(comma + 1)
+    const type = (/^data:([^;,]+)/.exec(head) || [])[1] || "application/octet-stream"
+    const bin = /;base64/.test(head) ? atob(body) : decodeURIComponent(body)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return new Blob([bytes], { type })
+}
+function dataToText(data) {
+    try {
+        const comma = data.indexOf(",")
+        const head = data.slice(0, comma)
+        const body = data.slice(comma + 1)
+        if (!/;base64/.test(head)) return decodeURIComponent(body)
+        const bin = atob(body)
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        return new TextDecoder("utf-8").decode(bytes)
+    } catch (e) {
+        return null
+    }
+}
+const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+const KEYWORDS = new Set(
+    (
+        "abstract and as async await break case catch class const continue def default del delete do elif else enum export extends false final finally for from func function " +
+        "go if import in interface is lambda let match module new nil none not null of or package pass private protected public raise return self static struct super switch " +
+        "this throw true try type typeof undefined var void when where while with yield True False None SELECT FROM WHERE INSERT UPDATE DELETE JOIN ON GROUP BY ORDER LIMIT AND OR"
+    ).split(" "),
+)
+// A small, safe highlighter: everything is escaped first, then wrapped in spans.
+function highlight(text, ext) {
+    const hashComments = [
+        "py",
+        "sh",
+        "bash",
+        "zsh",
+        "yml",
+        "yaml",
+        "rb",
+        "r",
+        "toml",
+        "ini",
+        "cfg",
+        "conf",
+        "env",
+        "dockerfile",
+        "makefile",
+    ].includes(ext)
+    const re = hashComments
+        ? /(#[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][\w$]*)/g
+        : /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)/g
+    let out = ""
+    let last = 0
+    let m
+    while ((m = re.exec(text))) {
+        out += escapeHtml(text.slice(last, m.index))
+        const cls = m[1] ? "c" : m[2] ? "s" : m[3] ? "n" : KEYWORDS.has(m[4]) ? "k" : ""
+        out += cls ? '<span class="rt-tok-' + cls + '">' + escapeHtml(m[0]) + "</span>" : escapeHtml(m[0])
+        last = m.index + m[0].length
+    }
+    return out + escapeHtml(text.slice(last))
+}
+function parseTable(text, sep) {
+    const rows = []
+    let row = []
+    let cell = ""
+    let q = false
+    for (let i = 0; i < text.length && rows.length < 500; i++) {
+        const ch = text[i]
+        if (q) {
+            if (ch === '"' && text[i + 1] === '"') {
+                cell += '"'
+                i++
+            } else if (ch === '"') q = false
+            else cell += ch
+        } else if (ch === '"') q = true
+        else if (ch === sep) {
+            row.push(cell)
+            cell = ""
+        } else if (ch === "\n") {
+            row.push(cell.replace(/\r$/, ""))
+            rows.push(row)
+            row = []
+            cell = ""
+        } else cell += ch
+    }
+    if (cell || row.length) rows.push(row.concat(cell))
+    return rows
+}
+
+function FileViewer(props) {
+    const { file, onClose } = props
+    const [loaded, setLoaded] = useState(file.data ? file : null)
+    const [error, setError] = useState("")
+    useEffect(() => {
+        let alive = true
+        if (!file.data && file.load)
+            file.load().then(
+                (data) => alive && setLoaded({ ...file, data }),
+                (e) => alive && setError(e.message || "Couldn’t open this file."),
+            )
+        return () => {
+            alive = false
+        }
+    }, [file])
+    useEffect(() => {
+        const onKey = (e) => e.key === "Escape" && onClose()
+        window.addEventListener("keydown", onKey)
+        return () => window.removeEventListener("keydown", onKey)
+    }, [onClose])
+    const f = loaded || file
+    const kind = viewKind(f)
+    const ext = extOf(f.name)
+    const blobUrl = useMemo(() => {
+        if (!f.data) return ""
+        try {
+            return URL.createObjectURL(dataToBlob(f.data))
+        } catch (e) {
+            return ""
+        }
+    }, [f.data])
+    useEffect(() => () => blobUrl && URL.revokeObjectURL(blobUrl), [blobUrl])
+    const text = useMemo(() => {
+        if (!f.data || !["code", "markdown", "table", "html", "other"].includes(kind)) return null
+        const t = dataToText(f.data)
+        if (t === null) return null
+        // "Other" files open as text only when they read as text.
+        if (kind === "other" && /[\u0000-\u0008\u000E-\u001F]/.test(t.slice(0, 2000))) return null
+        return t.length > 400000 ? t.slice(0, 400000) + "\n\n… (cut here; download for the rest)" : t
+    }, [f.data, kind])
+    const href = blobUrl || httpsLink(f.url) || ""
+    const box = { maxWidth: "100%", maxHeight: "100%", display: "block", margin: "0 auto" }
+    let body
+    if (error) body = <div className="rt-view-note">{error}</div>
+    else if (!f.data && !f.url) body = <div className="rt-view-note">Opening…</div>
+    else if (kind === "image") body = <img src={f.data || f.url} alt={f.name} style={{ ...box, objectFit: "contain", borderRadius: 12 }} />
+    else if (kind === "video")
+        body = <video src={f.data || f.url} controls autoPlay playsInline style={{ ...box, borderRadius: 12, background: "#000" }} />
+    else if (kind === "audio")
+        body = (
+            <div style={{ display: "grid", placeItems: "center", height: "100%" }}>
+                <audio src={f.data || f.url} controls autoPlay style={{ width: "min(520px, 100%)" }} />
+            </div>
+        )
+    else if (kind === "pdf" && blobUrl)
+        body = (
+            <iframe
+                title={f.name}
+                src={blobUrl}
+                style={{ width: "100%", height: "100%", border: 0, borderRadius: 12, background: "#fff" }}
+            />
+        )
+    else if (kind === "html" && text !== null)
+        body = (
+            <iframe
+                title={f.name}
+                sandbox="allow-scripts allow-forms allow-modals allow-popups"
+                srcDoc={text}
+                style={{ width: "100%", height: "100%", border: 0, borderRadius: 12, background: "#fff" }}
+            />
+        )
+    else if (kind === "table" && text !== null) {
+        const rows = parseTable(text, ext === "tsv" ? "\t" : ",")
+        body = (
+            <div className="rt-view-scroll">
+                <table className="rt-view-table">
+                    <tbody>
+                        {rows.map((r, i) => (
+                            <tr key={i}>{r.map((c, j) => (i === 0 ? <th key={j}>{c}</th> : <td key={j}>{c}</td>))}</tr>
+                        ))}
+                    </tbody>
+                </table>
+                {rows.length >= 500 && <div className="rt-view-note">Showing the first 500 rows. Download for the rest.</div>}
+            </div>
+        )
+    } else if ((kind === "code" || kind === "markdown" || kind === "other") && text !== null) {
+        let shown = text
+        if (ext === "json") {
+            try {
+                shown = JSON.stringify(JSON.parse(text), null, 2)
+            } catch (e) {}
+        }
+        body = (
+            <div className="rt-view-scroll">
+                <pre
+                    className="rt-view-code"
+                    dangerouslySetInnerHTML={{ __html: kind === "markdown" ? escapeHtml(shown) : highlight(shown, ext) }}
+                />
+            </div>
+        )
+    } else
+        body = (
+            <div className="rt-view-note">
+                {kind === "office"
+                    ? "Word, Excel and PowerPoint files can’t be shown inside the browser. Download it to open it in its app."
+                    : "This kind of file can’t be shown here. Download it to open it."}
+            </div>
+        )
     return (
         <div
-            style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 8,
-                padding: "0 14px 12px",
-            }}
+            className="rt-view"
+            role="dialog"
+            aria-modal="true"
+            aria-label={f.name}
+            onClick={(e) => e.target === e.currentTarget && onClose()}
         >
-            {props.media.map((m, i) => {
-                if (m.data) {
-                    const base = (m.name || "roundtable-" + (i + 1)).replace(/[^\w.-]+/g, "-").slice(0, 60)
-                    return (
+            <div className="rt-view-card">
+                <div className="rt-view-head">
+                    <div className="rt-view-name" title={f.name}>
+                        {f.name}
+                    </div>
+                    {href && (
                         <a
-                            key={i}
-                            href={m.data}
-                            download={base + (m.kind === "gif" && !/\.gif$/i.test(base) ? ".gif" : "")}
-                            title="Download"
-                            style={{
-                                display: "block",
-                                borderRadius: 10,
-                                overflow: "hidden",
-                                border: "1px solid var(--rt-line)",
-                                maxWidth: "100%",
-                            }}
+                            className="rt-view-btn"
+                            href={href}
+                            download={f.name || "file"}
+                            target={blobUrl ? undefined : "_blank"}
+                            rel="noopener noreferrer"
                         >
-                            <img
+                            Download
+                        </a>
+                    )}
+                    <button className="rt-view-btn" onClick={onClose} aria-label="Close">
+                        Close
+                    </button>
+                </div>
+                <div className="rt-view-body">{body}</div>
+            </div>
+        </div>
+    )
+}
+const VIEWER_CSS =
+    ".rt-view{position:fixed;inset:0;z-index:100;background:rgba(8,7,16,.62);backdrop-filter:blur(6px);display:grid;place-items:center;padding:24px}" +
+    ".rt-view-card{width:min(1100px,100%);height:min(86vh,100%);display:flex;flex-direction:column;background:var(--rt-surface);border-radius:22px;box-shadow:var(--rt-shadow-lg);overflow:hidden}" +
+    ".rt-view-head{display:flex;align-items:center;gap:8px;padding:12px 14px 12px 18px}" +
+    ".rt-view-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:14px;color:var(--rt-text)}" +
+    ".rt-view-btn{border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-text);font:inherit;font-size:13px;font-weight:550;padding:7px 14px;cursor:pointer;text-decoration:none}" +
+    ".rt-view-btn:hover{background:var(--rt-chip2)}" +
+    ".rt-view-body{flex:1;min-height:0;padding:0 14px 14px}" +
+    ".rt-view-scroll{height:100%;overflow:auto;border-radius:14px;background:var(--rt-raised)}" +
+    ".rt-view-code{margin:0;padding:16px 18px;font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--rt-text);white-space:pre-wrap;word-break:break-word}" +
+    ".rt-tok-k{color:var(--rt-accent-soft);font-weight:600}.rt-tok-s{color:#2F9E6E}.rt-tok-n{color:#C0702A}.rt-tok-c{color:var(--rt-faint);font-style:italic}" +
+    ".rt-root:not([data-theme=light]) .rt-tok-s{color:#7EE0A8}.rt-root:not([data-theme=light]) .rt-tok-n{color:#FFB98A}" +
+    ".rt-view-table{border-collapse:collapse;font-size:12.5px;color:var(--rt-text)}.rt-view-table td,.rt-view-table th{padding:6px 12px;text-align:left;white-space:nowrap;box-shadow:inset 0 -1px 0 var(--rt-line)}" +
+    ".rt-view-table th{position:sticky;top:0;background:var(--rt-raised);font-weight:600}" +
+    ".rt-view-note{display:grid;place-items:center;height:100%;padding:24px;text-align:center;color:var(--rt-muted);font-size:14px}" +
+    ".rt-file{display:inline-flex;align-items:center;gap:6px;max-width:260px;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-text);font:inherit;font-size:12px;padding:5px 11px;cursor:pointer}" +
+    ".rt-file:hover{background:var(--rt-chip2)}.rt-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+
+function FileIcon() {
+    return (
+        <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            style={{ flexShrink: 0 }}
+        >
+            <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+            <path d="M14 3v5h5" />
+        </svg>
+    )
+}
+function MediaList(props) {
+    const pill = {
+        fontSize: 12,
+        color: "var(--rt-muted)",
+        background: "var(--rt-chip)",
+        borderRadius: 999,
+        padding: "5px 11px",
+        textDecoration: "none",
+        border: 0,
+        font: "inherit",
+        cursor: "pointer",
+    }
+    const nameFor = (m, i) => {
+        const base = (m.name || "roundtable-" + (m.kind || "file") + "-" + (i + 1)).replace(/[^\w.-]+/g, "-").slice(0, 60)
+        if (/\.[A-Za-z0-9]{2,5}$/.test(base)) return base
+        const ext = ((/^data:[a-z]+\/([\w+.-]+)/.exec(m.data || "") || [])[1] || "")
+            .replace("jpeg", "jpg")
+            .replace("svg+xml", "svg")
+            .replace("quicktime", "mov")
+        return ext ? base + "." + ext : base
+    }
+    return (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, padding: "0 14px 12px" }}>
+            {props.media.map((m, i) => {
+                const name = nameFor(m, i)
+                const open = () => props.onOpen && props.onOpen({ name, data: m.data, url: m.url })
+                if (m.data && m.kind === "video")
+                    return (
+                        <div key={i} style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: "100%" }}>
+                            <video
                                 src={m.data}
-                                alt={m.name || "Generated picture"}
+                                controls
+                                playsInline
+                                preload="metadata"
                                 style={{
                                     display: "block",
                                     maxWidth: "100%",
                                     maxHeight: 360,
-                                    objectFit: "contain",
-                                    background: "var(--rt-bg)",
+                                    borderRadius: 14,
+                                    background: "#000",
+                                    boxShadow: "var(--rt-shadow)",
                                 }}
                             />
-                        </a>
+                            <div style={{ display: "flex", gap: 6 }}>
+                                <button className="airt-btn" style={pill} onClick={open}>
+                                    Open
+                                </button>
+                                <a className="airt-btn" style={pill} href={m.data} download={name}>
+                                    Download
+                                </a>
+                            </div>
+                        </div>
                     )
-                }
+                if (m.data && (m.kind === "image" || m.kind === "gif"))
+                    return (
+                        <div key={i} style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: "100%" }}>
+                            <button
+                                onClick={open}
+                                title="Open"
+                                style={{
+                                    display: "block",
+                                    padding: 0,
+                                    border: 0,
+                                    borderRadius: 14,
+                                    overflow: "hidden",
+                                    boxShadow: "var(--rt-shadow)",
+                                    maxWidth: "100%",
+                                    cursor: "zoom-in",
+                                    background: "var(--rt-bg)",
+                                }}
+                            >
+                                <img
+                                    src={m.data}
+                                    alt={m.name || "Generated picture"}
+                                    style={{ display: "block", maxWidth: "100%", maxHeight: 360, objectFit: "contain" }}
+                                />
+                            </button>
+                            <div style={{ display: "flex", gap: 6 }}>
+                                <a className="airt-btn" style={pill} href={m.data} download={name}>
+                                    Download
+                                </a>
+                            </div>
+                        </div>
+                    )
+                if (m.data)
+                    return (
+                        <button key={i} className="rt-file" onClick={open} title={"Open " + name}>
+                            <FileIcon />
+                            <span>{name}</span>
+                        </button>
+                    )
                 const link = httpsLink(m.url) || props.chatUrl
                 const label = m.kind === "video" ? "video" : m.kind === "gif" ? "GIF" : m.kind === "image" ? "picture" : "file"
-                const look = {
-                    fontSize: 12,
-                    color: "var(--rt-text)",
-                    border: "1px solid var(--rt-line)",
-                    borderRadius: 8,
-                    padding: "6px 10px",
-                    textDecoration: "none",
-                }
                 return link ? (
-                    <a key={i} href={link} target="_blank" rel="noopener noreferrer" style={look}>
-                        {"Open "}
-                        {label}
-                        {m.name ? ": " + m.name : ""}
+                    <a key={i} href={link} target="_blank" rel="noopener noreferrer" className="rt-file" style={{ textDecoration: "none" }}>
+                        <FileIcon />
+                        <span>{"Open " + label + (m.name ? ": " + m.name : "") + " on the site"}</span>
                     </a>
                 ) : (
-                    <span
-                        key={i}
-                        style={{
-                            ...look,
-                            color: "var(--rt-muted)",
-                        }}
-                    >
-                        {"The "}
-                        {label}
-                        {" is in the chat on the site"}
+                    <span key={i} className="rt-file" style={{ color: "var(--rt-muted)", cursor: "default" }}>
+                        <span>{"The " + label + " is in the chat on the site"}</span>
                     </span>
                 )
             })}

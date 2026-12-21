@@ -10,15 +10,17 @@ const AIRT_PROVIDERS = {
     input: ["#prompt-textarea", "div.ProseMirror[contenteditable='true']", "form textarea", "[contenteditable='true']"],
     send: ["button[data-testid='send-button']", "#composer-submit-button", "button[aria-label*='Send' i]"],
     stop: ["button[data-testid='stop-button']", "button[aria-label*='Stop' i]"],
-    responses: ["[data-message-author-role='assistant'] .markdown", "[data-message-author-role='assistant']"],
-    // The row of reply buttons (Copy, thumbs, Read aloud) shows once a reply is finished.
-    done: ["button[data-testid='copy-turn-action-button']", "button[data-testid*='good-response' i]"],
+    // Dec 21 page: the reply is [data-response-body]; older pages used author-role marks.
+    responses: ["[data-response-body]", "[data-message-author-role='assistant'] .markdown", "[data-message-author-role='assistant']"],
+    // A finished turn is marked complete; older pages showed the reply's button row.
+    done: ["[data-talvt-turn-state='complete']", "button[data-testid='copy-turn-action-button']", "button[data-testid*='good-response' i]"],
+    streaming: "[data-talvt-turn-state]:not([data-talvt-turn-state='complete'])",
     // Signed out, ChatGPT still shows a guest chat box, so look for its Log in button instead.
     // The button has no stable id, so it's found by its exact words.
     signedOut: ["button[data-testid='login-button']", "a[data-testid='login-button']", "a[href*='/auth/login']"],
     signedOutLabels: ["Log in", "Sign up for free"],
     // Whole assistant turn, used to find generated images and files.
-    responseTurns: ["[data-message-author-role='assistant']", "article[data-testid^='conversation-turn']"],
+    responseTurns: ["[data-response-body]", "[data-message-author-role='assistant']", "article[data-testid^='conversation-turn']"],
     modelButton: [
       "button[data-testid='model-switcher-dropdown-button']",
       "button[aria-label*='Model selector' i]",
@@ -29,8 +31,17 @@ const AIRT_PROVIDERS = {
     attachOrder: ["input", "paste", "drop"],
     uploading: ["[data-testid*='upload' i] [role='progressbar']", "[aria-label*='Uploading' i]", "circle[stroke-dasharray]"],
     // Tools menu behind the "+" button in the composer.
-    toolsButton: ["button[data-testid='composer-plus-btn']", "button[aria-label*='Add photos' i]", "button[aria-label*='tools' i]"],
-    tools: { image: ["Create image", "Image"], build: ["Canvas"] },
+    // Dec 21: the "+" is labelled "Add files and more"; its menu holds plain buttons.
+    toolsButton: [
+      "button[aria-label='Add files and more']",
+      "button[aria-label*='Add files' i]",
+      "button[data-testid='composer-plus-btn']",
+      "button[aria-label*='Add photos' i]",
+      "button[aria-label*='tools' i]"
+    ],
+    tools: { image: ["Create image"], build: ["Canvas"] },
+    // Once a tool is on, the composer shows it as a chip with a remove button.
+    toolOn: { image: ["button[aria-label='Remove Create image']", "button[aria-label^='Remove'][aria-label*='image' i]"] },
     // Connected apps: Settings > Plugins. ChatGPT opens settings as a dialog over the chat.
     connectors: {
       url: "https://chatgpt.com/#settings/Plugins",
@@ -110,8 +121,10 @@ const AIRT_PROVIDERS = {
     fileInput: [],
     attachOrder: ["paste", "drop"],
     uploading: ["uploader-file-preview [role='progressbar']", "mat-progress-spinner", "[aria-label*='Uploading' i]"],
-    toolsButton: ["toolbox-drawer button", "button[aria-label*='Tools' i]", "button[data-test-id*='toolbox' i]"],
-    tools: { image: ["Create image", "Image"], video: ["Create video", "Video"], gif: ["Create video", "Video"], build: ["Canvas"] },
+    // Dec 21: "Upload & tools" opens a menu with Create image, Create video and more.
+    toolsButton: ["button[aria-label='Upload & tools']", "toolbox-drawer button", "button[aria-label*='Tools' i]", "button[data-test-id*='toolbox' i]"],
+    tools: { image: ["Create image"], video: ["Create video"], gif: ["Create video"], build: ["Canvas"] },
+    toolOn: { image: ["button[aria-label='Deselect Images']"], video: ["button[aria-label='Deselect Videos']"], gif: ["button[aria-label='Deselect Videos']"] },
     // "Create video" also lives in the sidebar.
     sideTools: { video: ["Create video"], gif: ["Create video"] },
     // Connected Apps: Customize > Connectors in the sidebar; gemini.google.com/apps lists them all.
@@ -132,9 +145,10 @@ const AIRT_PROVIDERS = {
       { sel: "model-response", role: "assistant" }
     ]
   },
-  // Meta's Muse (beta): selectors are best guesses until tested on the live
-  // site. If replies aren't found, the extension falls back to reading the
-  // page text that appears after your message.
+  // Meta's Muse, read on its live page on Dec 21. Messages sit in a role="log" list,
+  // each marked data-message-role (user or assistant). One answer can come as
+  // several assistant messages in a row (the words, then a picture), so the reply
+  // is every assistant message after your last one.
   muse: {
     name: "Muse",
     host: "muse.ai",
@@ -142,23 +156,23 @@ const AIRT_PROVIDERS = {
     input: ["textarea", "[contenteditable='true'][role='textbox']", "[contenteditable='true']"],
     send: ["button[aria-label*='Send' i]", "button[type='submit']", "button[data-testid*='send' i]"],
     stop: ["button[aria-label*='Stop' i]"],
-    responses: [
-      "[data-message-author-role='assistant']",
-      "[data-role='assistant']",
-      "[data-testid*='assistant' i]",
-      "[data-testid*='bot-message' i]"
-    ],
-    responseTurns: ["[data-message-author-role='assistant']", "[data-role='assistant']", "[data-testid*='assistant' i]"],
-    done: ["button[aria-label*='Copy' i]"],
-    // Signed out, muse.ai shows its welcome page with a sign-in form.
+    responses: ["[data-message-role='assistant']", "[data-message-author-role='assistant']", "[data-role='assistant']"],
+    responseTurns: ["[data-message-role='assistant']"],
+    replyGroup: { item: "[data-message-role]", user: "[data-message-role='user']", assistant: "[data-message-role='assistant']" },
+    // While Muse writes, the list shows "Muse is responding".
+    busyText: "is responding",
+    busyScope: ["[role='log'][aria-label='Chat messages']", "[role='log']", "main"],
+    // A finished message shows its React button.
+    done: ["button[aria-label='React']", "button[aria-label='Share']"],
     signedOutText: "Log in or create an account",
     modelButton: ["button[aria-label*='model' i][aria-haspopup]"],
-    textFallback: true,
     fileInput: ["input[type='file']"],
     attachOrder: ["input", "paste", "drop"],
     uploading: ["[role='progressbar']"],
-    toolsButton: ["button[aria-label*='tools' i]", "button[aria-label*='create' i][aria-haspopup]"],
-    tools: { image: ["Image", "Create image"], video: ["Video", "Create video"] },
+    // Muse has no image or video button: it makes them when asked in words, which
+    // Roundtable does for these modes. ("Attach file", the "+", opens a file picker.)
+    toolsButton: [],
+    tools: {},
     // Meta documents Muse's connectors (Settings > Connectors) only in its phone app.
     // This tries the same labels on the website, which may not have them.
     connectors: {

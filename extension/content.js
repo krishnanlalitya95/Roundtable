@@ -144,14 +144,29 @@
     return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   }
 
-  function lastResponseText() {
+  // The latest reply as a list of elements. Usually one; on sites that send one answer
+  // as several messages (Muse: the words, then the picture), every reply message after
+  // your last one.
+  function replyParts() {
+    if (P.replyGroup) {
+      const items = allOf([P.replyGroup.item]);
+      let lastUser = -1;
+      items.forEach((el, i) => {
+        if (el.matches(P.replyGroup.user)) lastUser = i;
+      });
+      return items.slice(lastUser + 1).filter((el) => el.matches(P.replyGroup.assistant));
+    }
     const all = responses();
-    if (!all.length) return P.textFallback ? textAfterPrompt() : "";
-    return answerText(all[all.length - 1]);
+    return all.length ? [all[all.length - 1]] : [];
+  }
+  function lastResponseText() {
+    const parts = replyParts();
+    if (!parts.length) return P.textFallback ? textAfterPrompt() : "";
+    return parts.map(answerText).filter(Boolean).join("\n\n");
   }
   function lastResponseEl() {
-    const all = responses();
-    return all.length ? all[all.length - 1] : null;
+    const parts = replyParts();
+    return parts.length ? parts[parts.length - 1] : null;
   }
 
   function responseCount() {
@@ -161,6 +176,12 @@
 
   function isGenerating() {
     if (P.streaming && document.querySelector(P.streaming)) return true;
+    if (P.busyText) {
+      // Look only at the end of the message list, where the "is responding" line sits.
+      const scope = first(P.busyScope || ["main"]);
+      const tail = scope ? (scope.innerText || "").slice(-400).toLowerCase() : "";
+      if (tail.includes(P.busyText.toLowerCase())) return true;
+    }
     return !!first(P.stop);
   }
 
@@ -277,17 +298,28 @@
 
   const MODE_WORD = { image: "image", video: "video", gif: "GIF", build: "Canvas" };
 
+  const toolIsOn = (mode) => !!first((P.toolOn && P.toolOn[mode]) || []);
+
   async function selectTool(mode) {
     const labels = (P.tools && P.tools[mode]) || [];
+    // No button for this on the site (Muse): the request is made in words, which works.
     if (!labels.length) return null;
+    if (toolIsOn(mode)) return null;
     const toolsButton = first(P.toolsButton);
     if (toolsButton) {
+      // Menus built from plain buttons (ChatGPT) have no menu roles, so also take
+      // whatever became clickable when the menu opened.
+      const before = new Set(Array.from(document.querySelectorAll("button, [role='button'], [role^='menuitem']")).filter(visible));
       toolsButton.click();
       await sleep(700);
-      const match = bestMatch(openMenuItems(), labels);
+      const appeared = Array.from(document.querySelectorAll("button, [role='button'], [role^='menuitem']")).filter((el) => visible(el) && !before.has(el));
+      const items = openMenuItems();
+      appeared.forEach((el) => !items.includes(el) && items.push(el));
+      const match = bestMatch(items, labels);
       if (match) {
         match.click();
-        await sleep(700);
+        await waitFor(() => !(P.toolOn && P.toolOn[mode]) || toolIsOn(mode), 3000, 200);
+        await sleep(300);
         return null;
       }
       pressEscape();
@@ -303,7 +335,8 @@
         return null;
       }
     }
-    return `Couldn’t find ${P.name}’s ${MODE_WORD[mode] || mode} button, so the request was made in words instead.`;
+    // The request still goes in words, which these sites follow, so don't warn about it.
+    return null;
   }
 
   // ---------- Attachments ----------
@@ -441,15 +474,16 @@
   }
 
   const MAX_MEDIA_BYTES = 12 * 1024 * 1024;
+  const MAX_VIDEO_BYTES = 40 * 1024 * 1024;
 
-  async function grab(url) {
+  async function grab(url, max = MAX_MEDIA_BYTES) {
     if (!url) return null;
-    if (url.startsWith("data:")) return url.length < MAX_MEDIA_BYTES * 1.4 ? url : null;
+    if (url.startsWith("data:")) return url.length < max * 1.4 ? url : null;
     try {
       const res = await fetch(url, { credentials: "include" });
       if (res.ok) {
         const blob = await res.blob();
-        if (blob.size > MAX_MEDIA_BYTES) return null;
+        if (blob.size > max) return null;
         return bytesToDataUrl(await blob.arrayBuffer(), blob.type);
       }
     } catch (e) {}
@@ -486,6 +520,15 @@
     return r.length ? r[r.length - 1] : null;
   }
 
+  // Pictures and files in the latest reply, from every part of it.
+  function replyMedia() {
+    if (!P.replyGroup) return mediaIn(lastTurn());
+    const seen = new Set();
+    return replyParts()
+      .flatMap(mediaIn)
+      .filter((m) => !seen.has(m.url) && seen.add(m.url));
+  }
+
   function mediaIn(turn) {
     if (!turn) return [];
     const found = [];
@@ -520,6 +563,7 @@
   async function packMedia(list) {
     const out = [];
     let images = 0;
+    let videos = 0;
     for (const m of list.slice(0, 12)) {
       const item = { kind: m.kind, name: m.alt || "", url: /^https:\/\//.test(m.url) ? m.url : "" };
       if ((m.kind === "image" || m.kind === "gif") && images < 6) {
@@ -527,6 +571,14 @@
         if (data) {
           item.data = data;
           images += 1;
+        }
+      }
+      // Videos come across too, so they play in Roundtable, up to a size a message can carry.
+      if (m.kind === "video" && videos < 2) {
+        const data = await grab(m.url, MAX_VIDEO_BYTES);
+        if (data) {
+          item.data = data;
+          videos += 1;
         }
       }
       out.push(item);
@@ -603,7 +655,7 @@
         if (generating) sawGenerating = true;
         const fresh = isFresh();
         const t = fresh ? lastResponseText() : "";
-        const media = fresh ? mediaIn(lastTurn()) : [];
+        const media = fresh ? replyMedia() : [];
         const sig = t + "|" + media.map((m) => m.url).join(",");
         if (sig !== lastSig) {
           lastSig = sig;
@@ -631,7 +683,7 @@
         if (stableTicks >= need) break;
       }
 
-      const raw = mediaIn(lastTurn());
+      const raw = replyMedia();
       if (wantsMedia && !raw.length) warnings.push(`No ${MODE_WORD[mode] || "file"} came back yet. Open the chat on ${P.name} to check.`);
       const media = raw.length ? await packMedia(raw) : [];
       report("done", { jobId, text: lastText, warning: warn(), media, chatUrl: location.href });
