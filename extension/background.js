@@ -266,7 +266,7 @@ async function fetchMedia(url) {
   const res = await fetch(url, { credentials: "include" });
   if (!res.ok) return { error: "HTTP " + res.status };
   const blob = await res.blob();
-  if (blob.size > 12 * 1024 * 1024) return { error: "Too large." };
+  if (blob.size > (/^video\//.test(blob.type) ? 40 : 12) * 1024 * 1024) return { error: "Too large." };
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
