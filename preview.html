@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roundtable preview</title>
+<style>html, body { margin: 0; height: 100%; background: #0C0B14; } body { -webkit-font-smoothing: antialiased; }</style>
+<link rel="stylesheet" href="https://rsms.me/inter/inter.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&display=swap">
+<script>
+// Design preview only: a stand-in for the extension with sample answers. Nothing is sent anywhere.
+const now = Date.now()
+const done = (text, model) => ({ status: "done", text, model })
+localStorage.setItem("airt.v1", JSON.stringify({
+  selected: { claude: true, chatgpt: true, gemini: false, muse: true },
+  chats: [
+    { id: "c1", projectId: "", title: "Homepage headline ideas", createdAt: now - 6e5, updatedAt: now - 6e4, site: {} },
+    { id: "c2", projectId: "", title: "Plan a weekend in Goa", createdAt: now - 9e6, updatedAt: now - 8e6, site: {} },
+    { id: "c3", projectId: "p1", title: "About page rewrite", createdAt: now - 2e7, updatedAt: now - 2e7, site: {} },
+  ],
+  activeChat: "c1",
+  projects: [{ id: "p1", name: "Portfolio", brief: "", repo: "", log: "", createdAt: now - 3e7 }],
+  runs: [
+    { id: "r1", at: now - 6e5, threadId: "c1", shown: "Give me three headlines for a design portfolio homepage.", body: "Give me three headlines for a design portfolio homepage.", targets: ["claude", "chatgpt", "muse"], mode: "chat",
+      results: {
+        claude: done("1. Design that earns its place\n2. Clear work for complicated problems\n3. Products people understand on the first try", "Opus"),
+        chatgpt: done("1. Making the complex feel simple\n2. Thoughtful design, measurable outcomes\n3. From insight to interface", "GPT-5"),
+        muse: { status: "writing", text: "Here are a few", model: "Auto" },
+      } },
+  ],
+}))
+window.chrome = { runtime: { connect: () => {
+  let listener = null
+  const port = {
+    onMessage: { addListener: (f) => (listener = f) },
+    onDisconnect: { addListener: () => {} },
+    disconnect: () => {},
+    postMessage: (m) => setTimeout(() => {
+      if (m.type === "hello") listener({ type: "hello", version: "0.6.0" })
+      if (m.type === "sites") listener({ type: "reply", reqId: m.reqId, ok: true, data: [{ id: "claude", state: "ready" }, { id: "chatgpt", state: "ready" }, { id: "gemini", state: "signin" }, { id: "muse", state: "ready" }] })
+    }, 30),
+  }
+  return port
+} } }
+</script>
+</head>
+<body>
+<div id="root"></div>
+<script src="app.js"></script>
+</body>
+</html>
