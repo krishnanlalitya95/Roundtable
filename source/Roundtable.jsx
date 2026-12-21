@@ -495,6 +495,7 @@ export default function Roundtable(props) {
     const [activeChat, setActiveChat] = useState("") // "" is a new, empty chat
     const chatsRef = useRef([])
     const [navOpen, setNavOpen] = useState(false) // side list on narrow screens
+    const [navCollapsed, setNavCollapsed] = useState(false) // side list folded away on wide screens
     const [ghToken, setGhToken] = useState("")
     const [ghLogin, setGhLogin] = useState("")
     const [ghNote, setGhNote] = useState("")
@@ -556,6 +557,7 @@ export default function Roundtable(props) {
             chatsRef.current = s.chats
         }
         if (typeof s.activeChat === "string") setActiveChat(s.activeChat)
+        if (typeof s.navCollapsed === "boolean") setNavCollapsed(s.navCollapsed)
         if (typeof s.ghToken === "string") setGhToken(s.ghToken)
         if (typeof s.ghLogin === "string") setGhLogin(s.ghLogin)
         if (s.connectors && typeof s.connectors === "object") setConnectors(s.connectors)
@@ -627,6 +629,7 @@ export default function Roundtable(props) {
             activeProject,
             chats,
             activeChat,
+            navCollapsed,
             ghToken,
             ghLogin,
             connectors,
@@ -647,6 +650,7 @@ export default function Roundtable(props) {
         activeProject,
         chats,
         activeChat,
+        navCollapsed,
         ghToken,
         ghLogin,
         connectors,
@@ -2600,28 +2604,33 @@ export default function Roundtable(props) {
                         gap: 10,
                     }}
                 >
-                    {narrow && (
-                        <button
-                            className="airt-btn airt-icon"
-                            onClick={() => setNavOpen((v) => !v)}
-                            aria-label={navOpen ? "Close chats" : "Open chats"}
-                            aria-expanded={navOpen}
-                            style={{ ...smallBtn, padding: 7 }}
-                        >
-                            <svg
-                                width="16"
-                                height="16"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                aria-hidden="true"
+                    {(() => {
+                        const shown = narrow ? navOpen : !navCollapsed
+                        return (
+                            <button
+                                className="airt-btn airt-icon"
+                                onClick={() => (narrow ? setNavOpen((v) => !v) : setNavCollapsed((v) => !v))}
+                                aria-label={shown ? "Hide chats" : "Show chats"}
+                                title={shown ? "Hide chats" : "Show chats"}
+                                aria-expanded={shown}
+                                style={{ ...smallBtn, padding: 7 }}
                             >
-                                <path d="M4 7h16M4 12h16M4 17h10" />
-                            </svg>
-                        </button>
-                    )}
+                                <svg
+                                    width="16"
+                                    height="16"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2"
+                                    strokeLinecap="round"
+                                    aria-hidden="true"
+                                >
+                                    <rect x="3" y="4" width="18" height="16" rx="3" />
+                                    <path d="M9 4v16" />
+                                </svg>
+                            </button>
+                        )
+                    })()}
                     <Block size={22} state={running ? "thinking" : "still"} />
                     <div
                         style={{
@@ -2663,7 +2672,7 @@ export default function Roundtable(props) {
                         />
                         {narrow ? null : connLabel}
                     </div>
-                    {narrow && (
+                    {(narrow || navCollapsed) && (
                         <button
                             className="airt-btn airt-icon"
                             style={{ ...smallBtn, padding: 7 }}
@@ -2713,7 +2722,7 @@ export default function Roundtable(props) {
                 </div>
             </div>
             <div style={{ flex: 1, minHeight: 0, display: "flex", position: "relative" }}>
-                {!narrow && renderSideNav()}
+                {!narrow && !navCollapsed && renderSideNav()}
                 {narrow && navOpen && (
                     <>
                         <div
