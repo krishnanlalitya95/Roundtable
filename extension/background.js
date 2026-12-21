@@ -74,6 +74,27 @@ function keepTab(tabId) {
   chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
 }
 
+// While Roundtable is open, Chrome's Memory Saver mustn't put the AI tabs to sleep:
+// a sleeping tab can't take a message, and the AI shows as disconnected.
+async function holdAiTabs() {
+  for (const id of Object.keys(AIRT_PROVIDERS)) {
+    const tabs = await chrome.tabs.query({ url: `https://${AIRT_PROVIDERS[id].host}/*` }).catch(() => []);
+    for (const t of tabs) if (t.autoDiscardable !== false) keepTab(t.id);
+  }
+}
+
+// After an install or update, AI tabs that were already open still run the old helper
+// script, which can no longer reach the extension. Put the new one in them.
+async function refreshAiTabs() {
+  for (const id of Object.keys(AIRT_PROVIDERS)) {
+    const tabs = await chrome.tabs.query({ url: `https://${AIRT_PROVIDERS[id].host}/*` }).catch(() => []);
+    for (const t of tabs) {
+      if (t.discarded || t.status === "unloaded") continue;
+      chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["providers.js", "content.js"] }).catch(() => {});
+    }
+  }
+}
+
 function stripUrl(u) {
   try {
     const x = new URL(u);
@@ -258,8 +279,12 @@ chrome.runtime.onConnectExternal.addListener((port) => {
   const allowed = isAllowed(origin);
   port.onMessage.addListener(async (msg) => {
     if (!(await allowed)) return;
-    if (msg.type === "hello") {
-      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites", "beat", "check"] });
+    if (msg.type === "ping") {
+      // The page's sign of life: answering it keeps this worker awake while Roundtable is open.
+      send(port, { type: "pong" });
+    } else if (msg.type === "hello") {
+      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites", "beat", "check", "ping"] });
+      holdAiTabs();
     } else if (msg.type === "run" && msg.jobId && typeof msg.prompt === "string") {
       jobs.set(msg.jobId, port);
       const files = cleanFiles(msg.files);
@@ -369,14 +394,20 @@ async function siteStatus(id) {
   const p = AIRT_PROVIDERS[id];
   const tabs = await chrome.tabs.query({ url: `https://${p.host}/*` });
   if (!tabs.length) return { id, name: p.name, home: p.home, state: "closed" };
-  for (const t of tabs) {
-    try {
-      const res = await Promise.race([
-        chrome.tabs.sendMessage(t.id, { type: "ping" }),
-        new Promise((r) => setTimeout(() => r(null), 800)),
-      ]);
-      if (res && res.ok) return { id, name: p.name, home: p.home, tabId: t.id, state: res.signedIn ? "ready" : "signin" };
-    } catch (e) {}
+  // A tab Chrome put to sleep isn't gone: Roundtable wakes it when you ask.
+  const awake = tabs.filter((t) => !t.discarded && t.status !== "unloaded");
+  if (!awake.length) return { id, name: p.name, home: p.home, tabId: tabs[0].id, state: "asleep" };
+  const ask = (t) =>
+    Promise.race([chrome.tabs.sendMessage(t.id, { type: "ping" }), new Promise((r) => setTimeout(() => r(null), 2500))]).catch(() => null);
+  for (const t of awake) {
+    keepTab(t.id);
+    let res = await ask(t);
+    if (!res) {
+      // No helper script answering (the tab was open before an update): put it in and ask again.
+      await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["providers.js", "content.js"] }).catch(() => {});
+      res = await ask(t);
+    }
+    if (res && res.ok) return { id, name: p.name, home: p.home, tabId: t.id, state: res.signedIn ? "ready" : "signin" };
   }
   // Tab is open but the helper script isn't answering yet (opened before install,
   // still loading, or the tab is asleep).
@@ -463,6 +494,7 @@ async function handlePopup(msg) {
 chrome.runtime.onInstalled.addListener(() => {
   setBrandIcon();
   updateBadge();
+  refreshAiTabs();
 });
 chrome.runtime.onStartup.addListener(() => {
   setBrandIcon();

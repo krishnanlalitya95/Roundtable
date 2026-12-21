@@ -531,6 +531,8 @@ export default function Roundtable(props) {
     const portRef = useRef(null)
     const connRef = useRef("checking")
     const retryRef = useRef(null)
+    const triesRef = useRef(0) // reconnect attempts since the link was last up
+    const downRef = useRef(null) // pending switch to "not connected"
     const scrollRef = useRef(null)
     const rootRef = useRef(null)
     const [narrow, setNarrow] = useState(false) // Phone layout under 640px, measured from the component itself.
@@ -779,18 +781,33 @@ export default function Roundtable(props) {
         }
         try {
             const port = rt.connect(extensionId.trim())
-            port.onMessage.addListener(onMessage)
+            port.onMessage.addListener((msg) => {
+                if (msg && msg.type === "hello") {
+                    // Back in touch: forget the retry count and cancel any pending "not connected".
+                    triesRef.current = 0
+                    clearTimeout(downRef.current)
+                    downRef.current = null
+                }
+                onMessage(msg)
+            })
             port.onDisconnect.addListener(() => {
                 void (rt.lastError && rt.lastError.message)
+                if (portRef.current !== port) return
                 const was = connRef.current
                 portRef.current = null
                 if (was === "denied") return
+                // Chrome restarts the extension's background worker from time to time, and the
+                // link drops for a moment. Try again straight away, and only show "not connected"
+                // if it stays down for a few seconds.
                 connRef.current = "missing"
-                setConn("missing")
-                if (was === "connected") {
-                    clearTimeout(retryRef.current)
-                    retryRef.current = setTimeout(connect, 1200)
-                }
+                if (!downRef.current)
+                    downRef.current = setTimeout(() => {
+                        downRef.current = null
+                        if (connRef.current !== "connected") setConn("missing")
+                    }, 6000)
+                const tries = triesRef.current++
+                clearTimeout(retryRef.current)
+                retryRef.current = setTimeout(connect, Math.min(800 * Math.pow(1.6, tries), 15000))
             })
             portRef.current = port
             port.postMessage({
@@ -799,6 +816,9 @@ export default function Roundtable(props) {
         } catch (e) {
             connRef.current = "missing"
             setConn("missing")
+            const tries = triesRef.current++
+            clearTimeout(retryRef.current)
+            retryRef.current = setTimeout(connect, Math.min(800 * Math.pow(1.6, tries), 15000))
         }
     }, [extensionId, onMessage]) // One-off questions to the extension, answered with a matching reqId.
     const request = useCallback(
@@ -833,9 +853,42 @@ export default function Roundtable(props) {
         [],
     )
     useEffect(() => {
+        // Every 20 seconds, a sign of life to the extension. It keeps Chrome from putting the
+        // extension's worker to sleep while Roundtable is open, and it finds a dead link fast.
+        const beat = setInterval(() => {
+            const port = portRef.current
+            if (!port) return
+            try {
+                port.postMessage({ type: "ping" })
+            } catch (e) {
+                portRef.current = null
+                connect()
+            }
+        }, 20000)
+        const wake = () => {
+            if (document.visibilityState === "hidden") return
+            if (!portRef.current) {
+                triesRef.current = 0
+                clearTimeout(retryRef.current)
+                connect()
+            }
+        }
+        document.addEventListener("visibilitychange", wake)
+        window.addEventListener("focus", wake)
+        window.addEventListener("online", wake)
+        return () => {
+            clearInterval(beat)
+            document.removeEventListener("visibilitychange", wake)
+            window.removeEventListener("focus", wake)
+            window.removeEventListener("online", wake)
+        }
+    }, [connect])
+    useEffect(() => {
         connect()
         return () => {
             clearTimeout(retryRef.current)
+            clearTimeout(downRef.current)
+            downRef.current = null
             try {
                 portRef.current && portRef.current.disconnect()
             } catch (e) {}
@@ -1115,7 +1168,7 @@ export default function Roundtable(props) {
     const offlineWhy = (id) => (extDown ? "Roundtable Bridge isn’t connected" : NAME[id] + " is signed out. Click to open it and sign in.")
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.7.0")
+    const hasNew = newerOrSame(extVersion, "0.8.0")
     const canSend = (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
     // send a sign of life every 20 seconds, so three quiet minutes means it was lost.
@@ -2993,7 +3046,7 @@ export default function Roundtable(props) {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.7.0 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.8.0 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>

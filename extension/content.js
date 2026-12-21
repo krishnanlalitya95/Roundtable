@@ -880,7 +880,9 @@
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return;
     if (msg.type === "ping") {
-      sendResponse({ ok: true, provider: providerId, signedIn: !signedOut() && !!first(P.input) });
+      // Signed in unless the page shows a sign-in screen. A missing chat box only means the
+      // page is still loading or on another screen (settings, a project), not that you're out.
+      sendResponse({ ok: true, provider: providerId, signedIn: !signedOut(), hasInput: !!first(P.input) });
       return;
     }
     if (msg.type === "check") {
