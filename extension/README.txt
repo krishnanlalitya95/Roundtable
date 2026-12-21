@@ -1,4 +1,4 @@
-Roundtable Bridge 0.6.0 (desktop Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.7.0 (desktop Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -16,6 +16,20 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.7.0
+  Finished     A reply counts as finished when the site's own reply buttons (Copy, Redo,
+               thumbs) appear and nothing is being written, not after a quiet pause.
+  Pictures     Pictures that can't be downloaded (Gemini's) are copied from the page.
+  Clean text   Screen-reader labels such as "Gemini said" and thinking blocks are left out.
+  Sign-in      Signed-out sites are spotted by their Log in button, so a guest chat box no
+               longer counts as signed in, and sending there stops with a clear message.
+  Check        Each AI in the popup has a Check button that says what Roundtable can find
+               on that site. It only looks; it never types or sends.
+  Heartbeat    The AI tab tells Roundtable every 20 seconds that it's still working, so a
+               lost answer stops after 3 quiet minutes instead of waiting forever.
+  Check the version on Roundtable Bridge's card in chrome://extensions after updating:
+  it should say 0.7.0. If it shows an older number, Chrome is loading another folder.
 
 New in 0.6.0
   Steadier     Answers are no longer cut short when an AI pauses to think or search;

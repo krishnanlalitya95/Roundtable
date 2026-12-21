@@ -82,3 +82,11 @@ textarea:focus { outline: none; border-color: var(--accent); }
 @keyframes breathe { 50% { transform: scale(.92); } }
 @keyframes appear { 0% { transform: scale(0); } 25%, 100% { transform: scale(1); } }
 @media (prefers-reduced-motion: reduce) { .mark *, .mark circle { animation: none !important; } }
+
+.check { padding: 4px 12px 12px 40px; background: var(--surface); display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.check.bad { color: #ffc1b9; }
+.check-row { display: flex; gap: 8px; align-items: baseline; }
+.check-row .mark-i { width: 14px; flex-shrink: 0; text-align: center; font-weight: 700; color: var(--faint); }
+.check-row.ok .mark-i { color: var(--accent-soft); }
+.check-row.bad { color: #ffc1b9; }
+.check-row.bad .mark-i { color: var(--red); }

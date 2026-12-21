@@ -11,6 +11,12 @@ const AIRT_PROVIDERS = {
     send: ["button[data-testid='send-button']", "#composer-submit-button", "button[aria-label*='Send' i]"],
     stop: ["button[data-testid='stop-button']", "button[aria-label*='Stop' i]"],
     responses: ["[data-message-author-role='assistant'] .markdown", "[data-message-author-role='assistant']"],
+    // The row of reply buttons (Copy, thumbs, Read aloud) shows once a reply is finished.
+    done: ["button[data-testid='copy-turn-action-button']", "button[data-testid*='good-response' i]"],
+    // Signed out, ChatGPT still shows a guest chat box, so look for its Log in button instead.
+    // The button has no stable id, so it's found by its exact words.
+    signedOut: ["button[data-testid='login-button']", "a[data-testid='login-button']", "a[href*='/auth/login']"],
+    signedOutLabels: ["Log in", "Sign up for free"],
     // Whole assistant turn, used to find generated images and files.
     responseTurns: ["[data-message-author-role='assistant']", "article[data-testid^='conversation-turn']"],
     modelButton: [
@@ -50,6 +56,9 @@ const AIRT_PROVIDERS = {
     responses: [".font-claude-response", "[data-is-streaming] .font-claude-message", "[data-is-streaming]"],
     responseTurns: ["[data-is-streaming]", ".font-claude-response"],
     streaming: "[data-is-streaming='true']",
+    done: ["button[data-testid='action-bar-copy']", "button[data-testid='action-bar-retry']"],
+    signedOut: ["a[href='/login']", "a[href^='/login?']"],
+    signedOutPath: "^/(login|signup|logout)",
     modelButton: [
       "button[data-testid='model-selector-dropdown']",
       "button[aria-label*='model' i][aria-haspopup]"
@@ -86,6 +95,10 @@ const AIRT_PROVIDERS = {
     send: ["button.send-button", "button[aria-label*='Send' i]"],
     stop: ["button[aria-label*='Stop' i]", "button.send-button.stop"],
     responses: ["model-response message-content .markdown", "model-response .markdown", "model-response"],
+    // Good, Bad, Redo and Copy appear under a reply once it's finished.
+    done: ["message-actions copy-button", "message-actions button[aria-label='Copy']", "message-actions regenerate-button"],
+    signedOut: ["a[href*='accounts.google.com/ServiceLogin']", "a[href*='accounts.google.com/v3/signin']"],
+    signedOutLabels: ["Sign in"],
     responseTurns: ["model-response"],
     modelButton: [
       "button[data-test-id='bard-mode-menu-button']",
@@ -136,6 +149,9 @@ const AIRT_PROVIDERS = {
       "[data-testid*='bot-message' i]"
     ],
     responseTurns: ["[data-message-author-role='assistant']", "[data-role='assistant']", "[data-testid*='assistant' i]"],
+    done: ["button[aria-label*='Copy' i]"],
+    // Signed out, muse.ai shows its welcome page with a sign-in form.
+    signedOutText: "Log in or create an account",
     modelButton: ["button[aria-label*='model' i][aria-haspopup]"],
     textFallback: true,
     fileInput: ["input[type='file']"],
