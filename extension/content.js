@@ -605,6 +605,87 @@
     return { title: chatTitle(), turns, url: location.href };
   }
 
+
+  // ---------- Connectors: read the list on the site's own connectors page ----------
+  // Only menu and tab labels from providers.js are clicked here (Settings, Plugins,
+  // Connectors). Nothing that connects, adds or removes anything is ever pressed.
+  const ON_WORDS = [/^disconnect$/i, /^connected$/i, /^manage$/i, /^configure$/i, /^enabled$/i, /^remove$/i, /^on$/i];
+  const OFF_WORDS = [/^connect$/i, /^add$/i, /^enable$/i, /^install$/i, /^off$/i];
+  // Headings and buttons that sit next to the list but aren't connectors.
+  const GENERIC = /^(connectors?|apps?|plugins?|settings|your connectors|connected apps|browse( connectors| apps)?|add( a)? custom connector|custom connectors?|directory|\+)$/i;
+  function labelOf(el) {
+    return ((el.innerText || el.getAttribute("aria-label") || "") + "").trim();
+  }
+  function clickByText(labels) {
+    const want = labels.map((l) => l.toLowerCase());
+    const els = Array.from(document.querySelectorAll("button, a, [role='tab'], [role='menuitem'], [role='button']")).filter(visible);
+    const hit =
+      els.find((el) => want.includes(labelOf(el).toLowerCase())) ||
+      els.find((el) => want.some((w) => labelOf(el).toLowerCase().startsWith(w + " ")));
+    if (hit) {
+      hit.click();
+      return true;
+    }
+    return false;
+  }
+  function isStateWord(t) {
+    return ON_WORDS.some((r) => r.test(t)) || OFF_WORDS.some((r) => r.test(t));
+  }
+  function scrapeConnectors(root) {
+    const found = new Map();
+    const controls = Array.from(root.querySelectorAll("button, a, [role='switch'], input[type='checkbox'], [role='button']")).filter(visible);
+    for (const c of controls) {
+      const label = labelOf(c);
+      let state = null;
+      if (c.matches("[role='switch'], input[type='checkbox']")) state = c.getAttribute("aria-checked") === "true" || c.checked ? "on" : "off";
+      else if (ON_WORDS.some((r) => r.test(label))) state = "on";
+      else if (OFF_WORDS.some((r) => r.test(label))) state = "off";
+      if (!state) continue;
+      // The connector's name is the first other line of text in the row around the control.
+      let row = c.parentElement;
+      let name = "";
+      for (let i = 0; i < 6 && row && row !== root; i++, row = row.parentElement) {
+        const lines = (row.innerText || "").split("\n").map((t) => t.trim()).filter((t) => t && t !== label && !isStateWord(t));
+        if (lines.length) {
+          name = lines[0];
+          break;
+        }
+      }
+      if (!name || name.length > 60 || GENERIC.test(name)) continue;
+      if (!found.has(name) || state === "on") found.set(name, state);
+    }
+    return Array.from(found, ([name, state]) => ({ name, state })).slice(0, 80);
+  }
+  // Some pages list connectors only as links (for example claude.ai's "your connectors").
+  function linkedConnectors(root) {
+    const found = new Map();
+    for (const a of Array.from(root.querySelectorAll("a[href]")).filter(visible)) {
+      const href = a.getAttribute("href") || "";
+      if (!/connector|\/apps?\/|plugin/i.test(href)) continue;
+      const name = (labelOf(a).split("\n")[0] || "").trim();
+      if (!name || name.length > 60 || /^(connectors?|apps?|plugins?|browse|directory|add|\+)$/i.test(name)) continue;
+      found.set(name, "listed");
+    }
+    return Array.from(found, ([name, state]) => ({ name, state })).slice(0, 80);
+  }
+  async function readConnectors() {
+    const cfg = P.connectors || {};
+    await sleep(1200);
+    for (const step of cfg.steps || []) {
+      if (await waitFor(() => clickByText(step) || null, 4000, 400)) await sleep(1200);
+    }
+    const scope = () => first(cfg.scope || ["body"]) || document.body;
+    let items = await waitFor(() => {
+      const l = scrapeConnectors(scope());
+      return l.length ? l : null;
+    }, 9000, 500);
+    if (!items) items = linkedConnectors(scope());
+    return {
+      items: items || [],
+      note: items && items.length ? "" : `Couldn’t find a list of connectors on ${P.name}. Check that you’re signed in, or open the page with “Manage”.`,
+    };
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return;
     if (msg.type === "ping") {
@@ -615,6 +696,13 @@
       sendResponse({ ok: true });
       run(msg);
       return;
+    }
+    if (msg.type === "connectors") {
+      readConnectors().then(
+        (data) => sendResponse({ ok: true, data }),
+        (e) => sendResponse({ ok: false, error: e.message || String(e) })
+      );
+      return true;
     }
     if (msg.type === "history") {
       const work = msg.op === "list" ? listChats(msg.limit) : readChat();

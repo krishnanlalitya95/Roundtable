@@ -1,4 +1,4 @@
-Roundtable Bridge 0.4.0 (desktop Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.5.0 (desktop Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -17,6 +17,16 @@ Badge on the icon
 Click the icon to see the connection, each AI site (Ready, Sign in needed, Not open),
 the extension ID, and which Roundtable addresses are allowed.
 
+New in 0.5.0
+  Connectors   Roundtable's Connectors panel can read which apps each AI site has
+               connected (Claude, ChatGPT, Gemini; Muse only if its website lists them).
+               It opens the site's own connectors page in a background tab, reads the
+               list and closes the tab. It never connects or removes anything.
+  Projects     In a Roundtable project, each AI carries on its own earlier chat on its
+               site, so the extension opens that chat before typing.
+  To update: unzip over the same folder (or Load unpacked again), then press the
+  reload icon on Roundtable Bridge in chrome://extensions. The ID stays the same.
+
 New in 0.4.0
   Works with theroundtable.space and www.theroundtable.space (GitHub Pages).
   New Roundtable star icon.
@@ -25,10 +35,10 @@ New in 0.3.0
   Files      The paperclip (or drag, or paste) sends up to 10 files, 20 MB each, to every AI
              you picked. Each one starts a new chat so the files land cleanly.
   Modes      Chat, Build, Image, Video, GIF. Only AIs that can do the mode are offered,
-             with only their matching models. Edit the lists in Framer under
-             Build/Image/Video/GIF models ("AI: model, model; AI: model").
-  Past chats Reads your recent chats from each site in a background tab that closes
-             again, shows a chat, and can add it as context to your next message.
+             with only their matching models. Edit the lists in source/main.tsx
+             (buildModels, imageModels and so on: "AI: model, model; AI: model").
+  Past chats Reads your recent chats from each site. (The Roundtable page doesn't show
+             this for now; the extension still supports it.)
 
 What each site does from Roundtable
   Claude   files, chat, build (artifacts). GIF via its file tools. No images or video.
@@ -42,6 +52,7 @@ https://theroundtable.framer.ai, https://impartial-frictionless-502157.framer.ap
 and Framer's editor preview.
 Add other addresses under Settings in the popup.
 
-If one AI stops sending, attaching, switching tools or listing chats after a site update:
+If one AI stops sending, attaching, switching tools, listing chats or reading connectors
+after a site update:
 the page selectors live in providers.js.
 Edit them, then press the reload icon on the extension in chrome://extensions.

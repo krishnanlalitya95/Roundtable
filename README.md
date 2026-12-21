@@ -3,7 +3,24 @@
 One box for Claude, ChatGPT, Gemini and Muse, using your own signed-in accounts.
 Live at https://theroundtable.space
 
-- `index.html`, `app.js`: the site (served by GitHub Pages)
+- `index.html`, `app.js`: the site (served by GitHub Pages). `app.js` is built from `source/`.
+- `source/Roundtable.jsx`: the Roundtable page. `source/projects.js`: projects and their GitHub log.
+  `source/main.tsx`: which models each AI offers. Rebuild with `source/build.sh`.
 - `brand/`: the Roundtable star mark (SVG and PNG icons)
-- `source/`: build entry; `Roundtable.compiled.js` is compiled from the Roundtable component in Framer. Rebuild with `source/build.sh`
-- `extension/`: Roundtable Bridge 0.4.0 (ID lljgobmdnpkllpmfahfccdbnkjemecik); load unpacked in chrome://extensions
+- `extension/`: Roundtable Bridge 0.5.0 (ID lljgobmdnpkllpmfahfccdbnkjemecik); load unpacked in chrome://extensions
+
+## How it works
+
+- **One AI at a time.** Pick an AI and send. Turn on **Compare** to ask several at once; their answers show as tabs.
+  Under any answer, **+ Ask another AI** sends the same message to one more AI and adds its answer as a new tab.
+- **Projects.** A project keeps a log, `ROUNDTABLE.md`, of what was asked and what came of it. Every AI you use in the
+  project is given the log, so each one knows what has been done: the whole log when it starts a new chat, and only the
+  new entries when it carries on its own earlier chat on its site. Each AI ends its answer with a one-line "Log:" summary,
+  which Roundtable saves as the entry.
+  - A new project gets its own private GitHub repo, `roundtable-<name>`, under your account, with `ROUNDTABLE.md` in it.
+    You can also point a project at a repo you already have, or keep it in this browser only and move it to GitHub later.
+  - This needs a GitHub token in Settings (a classic token with the `repo` scope, or a fine-grained token for all
+    repositories with Administration and Contents set to read and write). It stays in the browser's local storage.
+- **Connectors.** The Connectors panel shows the apps each AI has connected on your account. The extension opens each
+  site's own connectors page in a background tab and reads the list; it never connects or removes anything.
+  Claude, ChatGPT and Gemini have these pages; Meta documents Muse's connectors only in its phone app.

@@ -25,6 +25,13 @@ const AIRT_PROVIDERS = {
     // Tools menu behind the "+" button in the composer.
     toolsButton: ["button[data-testid='composer-plus-btn']", "button[aria-label*='Add photos' i]", "button[aria-label*='tools' i]"],
     tools: { image: ["Create image", "Image"], build: ["Canvas"] },
+    // Connected apps: Settings > Plugins. ChatGPT opens settings as a dialog over the chat.
+    connectors: {
+      url: "https://chatgpt.com/#settings/Plugins",
+      manage: "https://chatgpt.com/#settings/Plugins",
+      steps: [["Settings"], ["Plugins", "Apps", "Connectors", "Apps & Connectors"]],
+      scope: ["[role='dialog']"]
+    },
     history: {
       listUrl: "https://chatgpt.com/",
       links: ["nav a[href^='/c/']", "a[href^='/c/']", "a[href*='/c/']"],
@@ -53,6 +60,13 @@ const AIRT_PROVIDERS = {
     // Claude makes artifacts on its own when asked to build, so no tool switch is needed.
     toolsButton: [],
     tools: {},
+    // Connectors: claude.ai/customize/connectors/yours lists the ones you've added.
+    connectors: {
+      url: "https://claude.ai/customize/connectors/yours",
+      manage: "https://claude.ai/customize/connectors",
+      steps: [],
+      scope: ["main"]
+    },
     history: {
       listUrl: "https://claude.ai/recents",
       links: ["a[href^='/chat/']", "a[href*='/chat/']"],
@@ -87,6 +101,13 @@ const AIRT_PROVIDERS = {
     tools: { image: ["Create image", "Image"], video: ["Create video", "Video"], gif: ["Create video", "Video"], build: ["Canvas"] },
     // "Create video" also lives in the sidebar.
     sideTools: { video: ["Create video"], gif: ["Create video"] },
+    // Connected Apps: Customize > Connectors in the sidebar; gemini.google.com/apps lists them all.
+    connectors: {
+      url: "https://gemini.google.com/apps",
+      manage: "https://gemini.google.com/apps",
+      steps: [["Connectors"]],
+      scope: ["main", "body"]
+    },
     history: {
       listUrl: "https://gemini.google.com/app",
       links: ["a[data-test-id='conversation']", "conversations-list a[href*='/app/']", "a[href^='/app/']"],
@@ -122,6 +143,14 @@ const AIRT_PROVIDERS = {
     uploading: ["[role='progressbar']"],
     toolsButton: ["button[aria-label*='tools' i]", "button[aria-label*='create' i][aria-haspopup]"],
     tools: { image: ["Image", "Create image"], video: ["Video", "Create video"] },
+    // Meta documents Muse's connectors (Settings > Connectors) only in its phone app.
+    // This tries the same labels on the website, which may not have them.
+    connectors: {
+      url: "https://muse.ai/",
+      manage: "https://muse.ai/",
+      steps: [["Settings"], ["Connectors"]],
+      scope: ["[role='dialog']", "main", "body"]
+    },
     history: {
       listUrl: "https://muse.ai/",
       links: ["nav a[href*='/chat/']", "a[href*='/chat/']", "nav a[href*='/c/']", "a[href*='/conversation']"],

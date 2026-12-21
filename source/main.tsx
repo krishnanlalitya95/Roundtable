@@ -1,7 +1,7 @@
 import * as React from "react"
 import { createRoot } from "react-dom/client"
-// Built from the Roundtable component in Framer (same code, compiled).
-import Roundtable from "./Roundtable.compiled.js"
+// The Roundtable page. Settings for each AI's models are passed in below.
+import Roundtable from "./Roundtable.jsx"
 
 const R: any = Roundtable
 

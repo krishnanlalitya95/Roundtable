@@ -39,15 +39,19 @@ function waitForComplete(tabId, timeoutMs = 30000) {
   });
 }
 
-async function ensureTab(providerId, { newChat, homeUrl }) {
+async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
   const p = AIRT_PROVIDERS[providerId];
   const home = homeUrl && homeUrl.startsWith("https://" + p.host) ? homeUrl : p.home;
+  // A Roundtable project carries on in the same chat on each site when it can.
+  const resume = !newChat && chatUrl && sameSite(chatUrl, providerId) ? chatUrl : "";
   const [existing] = await chrome.tabs.query({ url: `https://${p.host}/*` });
   let tab = existing;
   if (!tab) {
-    tab = await chrome.tabs.create({ url: home, active: false });
+    tab = await chrome.tabs.create({ url: resume || home, active: false });
   } else if (newChat) {
     await chrome.tabs.update(tab.id, { url: home });
+  } else if (resume && stripUrl(tab.url) !== stripUrl(resume)) {
+    await chrome.tabs.update(tab.id, { url: resume });
   } else {
     return tab.id;
   }
@@ -55,6 +59,15 @@ async function ensureTab(providerId, { newChat, homeUrl }) {
   await waitForComplete(tab.id);
   await sleep(2000); // let the app finish loading
   return tab.id;
+}
+
+function stripUrl(u) {
+  try {
+    const x = new URL(u);
+    return x.origin + x.pathname.replace(/\/+$/, "");
+  } catch (e) {
+    return "";
+  }
 }
 
 async function ensureContentScript(tabId) {
@@ -134,9 +147,9 @@ function sameSite(url, providerId) {
   }
 }
 
-async function historyJob(providerId, op, url, limit) {
+// Opens an address in a background tab, asks the content script one question, then closes the tab.
+async function pageJob(providerId, target, message, what) {
   const p = AIRT_PROVIDERS[providerId];
-  const target = op === "read" ? url : (p.history && p.history.listUrl) || p.home;
   if (!sameSite(target, providerId)) throw new Error("That address isn’t on " + p.name + ".");
   const tab = await chrome.tabs.create({ url: target, active: false });
   try {
@@ -145,13 +158,32 @@ async function historyJob(providerId, op, url, limit) {
     await sleep(2500);
     await ensureContentScript(tab.id);
     const res = await Promise.race([
-      chrome.tabs.sendMessage(tab.id, { type: "history", op, limit }),
+      chrome.tabs.sendMessage(tab.id, message),
       new Promise((_, rej) => setTimeout(() => rej(new Error(p.name + " took too long to answer.")), 60000)),
     ]);
-    if (!res || !res.ok) throw new Error((res && res.error) || "Couldn’t read " + p.name + ".");
+    if (!res || !res.ok) throw new Error((res && res.error) || "Couldn’t read " + what + " on " + p.name + ".");
     return res.data;
   } finally {
     chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
+async function historyJob(providerId, op, url, limit) {
+  const p = AIRT_PROVIDERS[providerId];
+  const target = op === "read" ? url : (p.history && p.history.listUrl) || p.home;
+  return pageJob(providerId, target, { type: "history", op, limit }, "chats");
+}
+
+async function answerConnectors(port, msg) {
+  const reply = (data) => send(port, { type: "reply", reqId: msg.reqId, ...data });
+  try {
+    const p = AIRT_PROVIDERS[msg.provider];
+    if (!p) throw new Error("Unknown AI.");
+    const cfg = p.connectors || {};
+    const data = await pageJob(msg.provider, cfg.url || p.home, { type: "connectors" }, "connectors");
+    reply({ ok: true, data: { ...data, manage: cfg.manage || p.home } });
+  } catch (e) {
+    reply({ ok: false, error: e.message || String(e) });
   }
 }
 
@@ -199,11 +231,13 @@ chrome.runtime.onConnectExternal.addListener((port) => {
   port.onMessage.addListener(async (msg) => {
     if (!(await allowed)) return;
     if (msg.type === "hello") {
-      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history"] });
+      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume"] });
     } else if (msg.type === "run" && msg.jobId && typeof msg.prompt === "string") {
       jobs.set(msg.jobId, port);
       const files = cleanFiles(msg.files);
       for (const target of msg.targets || []) runTarget(port, msg.jobId, msg.prompt, target, files);
+    } else if (msg.type === "listConnectors" && msg.reqId) {
+      answerConnectors(port, msg);
     } else if ((msg.type === "listChats" || msg.type === "readChat") && msg.reqId) {
       answerHistory(port, msg);
     } else if (msg.type === "openSite" && AIRT_PROVIDERS[msg.provider]) {
