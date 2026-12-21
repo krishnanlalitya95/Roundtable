@@ -62,26 +62,43 @@ const TINT = {
     gemini: "#5B8DEF",
     muse: "#F472B6",
 }
-// Roundtable brand: the Block mark in the Iris ramp, on deep ink.
+// Roundtable brand: the Block mark in the Iris ramp. Colours are CSS variables
+// (set on the root for dark and light), so one set of styles serves both themes.
 const C = {
-    bg: "#0C0B14",
-    side: "#100F19",
-    surface: "#14131F",
-    raised: "#1C1A2A",
-    border: "#26233A",
-    borderStrong: "#3A3558",
-    text: "#F4F2FF",
-    muted: "#A6A1C2",
-    faint: "#6E6A8A",
+    bg: "var(--rt-bg)",
+    side: "var(--rt-side)",
+    surface: "var(--rt-surface)",
+    raised: "var(--rt-raised)",
+    chip: "var(--rt-chip)",
+    border: "var(--rt-line)",
+    borderStrong: "var(--rt-line2)",
+    text: "var(--rt-text)",
+    muted: "var(--rt-muted)",
+    faint: "var(--rt-faint)",
     accent: "#6E55F5",
-    accentSoft: "#9F90FF",
-    accentInk: "#D2CBFF",
-    accentBg: "rgba(110,85,245,.14)",
-    amber: "#FFB547",
-    red: "#FF6B5B",
-    green: "#4ADE80",
+    accentSoft: "var(--rt-accent-soft)",
+    accentInk: "var(--rt-accent-ink)",
+    accentBg: "var(--rt-accent-bg)",
+    amber: "var(--rt-amber)",
+    red: "var(--rt-red)",
+    green: "var(--rt-green)",
+    shadow: "var(--rt-shadow)",
+    shadowLg: "var(--rt-shadow-lg)",
 }
+const THEME_VARS =
+    ".rt-root{--rt-bg:var(--rt-bg);--rt-side:#0F0E18;--rt-surface:#16151F;--rt-raised:#1F1D2C;--rt-chip:rgba(255,255,255,.055);--rt-chip2:rgba(255,255,255,.09);" +
+    "--rt-line:rgba(255,255,255,.06);--rt-line2:rgba(255,255,255,.12);--rt-text:var(--rt-text);--rt-muted:var(--rt-muted);--rt-faint:#716C8E;" +
+    "--rt-accent-soft:#9F90FF;--rt-accent-ink:#D2CBFF;--rt-accent-bg:rgba(110,85,245,.17);--rt-amber:#FFB547;--rt-red:#FF6B5B;--rt-green:#4ADE80;" +
+    "--rt-shadow:0 1px 2px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.22);--rt-shadow-lg:0 2px 6px rgba(0,0,0,.35),0 18px 48px rgba(0,0,0,.42);color-scheme:dark}" +
+    ".rt-root[data-theme=light]{--rt-bg:#F6F5FB;--rt-side:#EEECF6;--rt-surface:#FFFFFF;--rt-raised:#F2F0FA;--rt-chip:rgba(22,20,42,.05);--rt-chip2:rgba(22,20,42,.09);" +
+    "--rt-line:rgba(22,20,42,.07);--rt-line2:rgba(22,20,42,.14);--rt-text:#16142A;--rt-muted:#5D5878;--rt-faint:#8F8AA8;" +
+    "--rt-accent-soft:#6E55F5;--rt-accent-ink:#4B36D6;--rt-accent-bg:rgba(110,85,245,.11);--rt-amber:#A8630A;--rt-red:#CF3A2A;--rt-green:#15803D;" +
+    "--rt-shadow:0 1px 2px rgba(22,20,42,.06),0 6px 18px rgba(22,20,42,.06);--rt-shadow-lg:0 2px 6px rgba(22,20,42,.05),0 18px 44px rgba(22,20,42,.11);color-scheme:light}" +
+    ".rt-root[data-theme=light] .rt-logo-chatgpt{filter:invert(.92)}"
 const IRIS = ["#D2CBFF", "#9F90FF", "#6E55F5", "#3F2BB5"]
+/* global __RT_BUILD__ */
+// Set when app.js is built (source/build.sh); "dev" when run straight from source.
+const BUILD = typeof __RT_BUILD__ !== "undefined" ? __RT_BUILD__ : "dev"
 const HEAD = "'Space Grotesk', Inter, ui-sans-serif, system-ui, sans-serif"
 const STATUS_LABEL = {
     queued: "Queued",
@@ -496,6 +513,7 @@ export default function Roundtable(props) {
     const chatsRef = useRef([])
     const [navOpen, setNavOpen] = useState(false) // side list on narrow screens
     const [navCollapsed, setNavCollapsed] = useState(false) // side list folded away on wide screens
+    const [theme, setTheme] = useState("dark") // "dark" or "light"
     const [ghToken, setGhToken] = useState("")
     const [ghLogin, setGhLogin] = useState("")
     const [ghNote, setGhNote] = useState("")
@@ -513,6 +531,8 @@ export default function Roundtable(props) {
     const portRef = useRef(null)
     const connRef = useRef("checking")
     const retryRef = useRef(null)
+    const triesRef = useRef(0) // reconnect attempts since the link was last up
+    const downRef = useRef(null) // pending switch to "not connected"
     const scrollRef = useRef(null)
     const rootRef = useRef(null)
     const [narrow, setNarrow] = useState(false) // Phone layout under 640px, measured from the component itself.
@@ -558,6 +578,7 @@ export default function Roundtable(props) {
         }
         if (typeof s.activeChat === "string") setActiveChat(s.activeChat)
         if (typeof s.navCollapsed === "boolean") setNavCollapsed(s.navCollapsed)
+        if (s.theme === "light" || s.theme === "dark") setTheme(s.theme)
         if (typeof s.ghToken === "string") setGhToken(s.ghToken)
         if (typeof s.ghLogin === "string") setGhLogin(s.ghLogin)
         if (s.connectors && typeof s.connectors === "object") setConnectors(s.connectors)
@@ -630,6 +651,7 @@ export default function Roundtable(props) {
             chats,
             activeChat,
             navCollapsed,
+            theme,
             ghToken,
             ghLogin,
             connectors,
@@ -651,6 +673,7 @@ export default function Roundtable(props) {
         chats,
         activeChat,
         navCollapsed,
+        theme,
         ghToken,
         ghLogin,
         connectors,
@@ -758,18 +781,33 @@ export default function Roundtable(props) {
         }
         try {
             const port = rt.connect(extensionId.trim())
-            port.onMessage.addListener(onMessage)
+            port.onMessage.addListener((msg) => {
+                if (msg && msg.type === "hello") {
+                    // Back in touch: forget the retry count and cancel any pending "not connected".
+                    triesRef.current = 0
+                    clearTimeout(downRef.current)
+                    downRef.current = null
+                }
+                onMessage(msg)
+            })
             port.onDisconnect.addListener(() => {
                 void (rt.lastError && rt.lastError.message)
+                if (portRef.current !== port) return
                 const was = connRef.current
                 portRef.current = null
                 if (was === "denied") return
+                // Chrome restarts the extension's background worker from time to time, and the
+                // link drops for a moment. Try again straight away, and only show "not connected"
+                // if it stays down for a few seconds.
                 connRef.current = "missing"
-                setConn("missing")
-                if (was === "connected") {
-                    clearTimeout(retryRef.current)
-                    retryRef.current = setTimeout(connect, 1200)
-                }
+                if (!downRef.current)
+                    downRef.current = setTimeout(() => {
+                        downRef.current = null
+                        if (connRef.current !== "connected") setConn("missing")
+                    }, 6000)
+                const tries = triesRef.current++
+                clearTimeout(retryRef.current)
+                retryRef.current = setTimeout(connect, Math.min(800 * Math.pow(1.6, tries), 15000))
             })
             portRef.current = port
             port.postMessage({
@@ -778,6 +816,9 @@ export default function Roundtable(props) {
         } catch (e) {
             connRef.current = "missing"
             setConn("missing")
+            const tries = triesRef.current++
+            clearTimeout(retryRef.current)
+            retryRef.current = setTimeout(connect, Math.min(800 * Math.pow(1.6, tries), 15000))
         }
     }, [extensionId, onMessage]) // One-off questions to the extension, answered with a matching reqId.
     const request = useCallback(
@@ -812,9 +853,42 @@ export default function Roundtable(props) {
         [],
     )
     useEffect(() => {
+        // Every 20 seconds, a sign of life to the extension. It keeps Chrome from putting the
+        // extension's worker to sleep while Roundtable is open, and it finds a dead link fast.
+        const beat = setInterval(() => {
+            const port = portRef.current
+            if (!port) return
+            try {
+                port.postMessage({ type: "ping" })
+            } catch (e) {
+                portRef.current = null
+                connect()
+            }
+        }, 20000)
+        const wake = () => {
+            if (document.visibilityState === "hidden") return
+            if (!portRef.current) {
+                triesRef.current = 0
+                clearTimeout(retryRef.current)
+                connect()
+            }
+        }
+        document.addEventListener("visibilitychange", wake)
+        window.addEventListener("focus", wake)
+        window.addEventListener("online", wake)
+        return () => {
+            clearInterval(beat)
+            document.removeEventListener("visibilitychange", wake)
+            window.removeEventListener("focus", wake)
+            window.removeEventListener("online", wake)
+        }
+    }, [connect])
+    useEffect(() => {
         connect()
         return () => {
             clearTimeout(retryRef.current)
+            clearTimeout(downRef.current)
+            downRef.current = null
             try {
                 portRef.current && portRef.current.disconnect()
             } catch (e) {}
@@ -1094,7 +1168,7 @@ export default function Roundtable(props) {
     const offlineWhy = (id) => (extDown ? "Roundtable Bridge isn’t connected" : NAME[id] + " is signed out. Click to open it and sign in.")
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.7.0")
+    const hasNew = newerOrSame(extVersion, "0.8.0")
     const canSend = (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
     // send a sign of life every 20 seconds, so three quiet minutes means it was lost.
@@ -1619,10 +1693,10 @@ export default function Roundtable(props) {
         flexShrink: 0,
     })
     const smallBtn = {
-        background: "transparent",
-        border: "1px solid " + C.border,
+        background: C.chip,
+        border: "1px solid transparent",
         color: C.muted,
-        borderRadius: 9,
+        borderRadius: 999,
         padding: "6px 10px",
         fontSize: 12,
         fontWeight: 500,
@@ -1646,13 +1720,13 @@ export default function Roundtable(props) {
         maxHeight: "calc(100% - 80px)",
         overflowY: "auto",
         background: C.surface,
-        border: "1px solid " + C.borderStrong,
-        borderRadius: 16,
-        padding: 18,
+        border: 0,
+        borderRadius: 22,
+        padding: 20,
         display: "flex",
         flexDirection: "column",
         gap: 14,
-        boxShadow: "0 2px 4px rgba(0,0,0,.4), 0 16px 40px rgba(0,0,0,.45)",
+        boxShadow: C.shadowLg,
         zIndex: 5,
         boxSizing: "border-box",
     })
@@ -1696,7 +1770,7 @@ export default function Roundtable(props) {
                     {text || (r.status === "error" ? r.error : "…")}
                 </div>
                 {r.media && r.media.length > 0 && <MediaList media={r.media} chatUrl={link} />}
-                {r.warning && <div style={{ padding: "0 16px 8px", fontSize: 12, color: "#FFB547" }}>{r.warning}</div>}
+                {r.warning && <div style={{ padding: "0 16px 8px", fontSize: 12, color: C.amber }}>{r.warning}</div>}
                 <div
                     style={{
                         display: "flex",
@@ -1725,7 +1799,7 @@ export default function Roundtable(props) {
                         </span>
                     )}
                     {run.projectId && r.status === "done" && (
-                        <span style={{ color: r.logError ? "#FFB547" : C.faint }}>
+                        <span style={{ color: r.logError ? C.amber : C.faint }}>
                             {r.logError
                                 ? "· Not saved to the log: " + r.logError
                                 : r.logged
@@ -1743,7 +1817,7 @@ export default function Roundtable(props) {
                     <div style={{ padding: "0 16px 12px", fontSize: 12, color: C.faint, lineHeight: 1.5 }}>{"Log: " + logLine}</div>
                 )}
                 {(r.status === "done" || r.status === "error") && (!!text || (!!r.media && r.media.length > 0) || !!link) && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "10px 16px", borderTop: "1px solid " + C.border }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "6px 14px 14px" }}>
                         {link && (
                             <a
                                 className="airt-btn"
@@ -1807,8 +1881,7 @@ export default function Roundtable(props) {
                         style={{
                             maxWidth: narrow ? "88%" : "70%",
                             background: C.accentBg,
-                            border: "1px solid rgba(159,144,255,.22)",
-                            borderRadius: "16px 16px 4px 16px",
+                            borderRadius: "20px 20px 6px 20px",
                             padding: "10px 14px",
                             whiteSpace: "pre-wrap",
                             lineHeight: 1.5,
@@ -1818,7 +1891,7 @@ export default function Roundtable(props) {
                         {label && <div style={{ marginTop: 6, fontSize: 12, color: C.muted, whiteSpace: "normal" }}>{label}</div>}
                     </div>
                 </div>
-                <div style={{ background: C.surface, border: "1px solid " + C.border, borderRadius: 16, minWidth: 0, overflow: "hidden" }}>
+                <div style={{ background: C.surface, borderRadius: 22, minWidth: 0, overflow: "hidden", boxShadow: C.shadow }}>
                     {(many || canAsk) && (
                         <div
                             role="tablist"
@@ -1828,8 +1901,7 @@ export default function Roundtable(props) {
                                 alignItems: "center",
                                 gap: 4,
                                 padding: "6px 8px",
-                                borderBottom: "1px solid " + C.border,
-                                background: C.bg,
+                                background: "transparent",
                                 overflowX: "auto",
                             }}
                         >
@@ -1851,9 +1923,9 @@ export default function Roundtable(props) {
                                                 gap: 7,
                                                 background: on ? C.raised : "transparent",
                                                 color: on ? C.text : C.muted,
-                                                border: "1px solid " + (on ? C.borderStrong : "transparent"),
-                                                borderRadius: 10,
-                                                padding: "6px 11px",
+                                                border: 0,
+                                                borderRadius: 999,
+                                                padding: "7px 12px",
                                                 font: "inherit",
                                                 fontSize: 13,
                                                 fontWeight: 550,
@@ -1903,10 +1975,10 @@ export default function Roundtable(props) {
                     display: "flex",
                     flexDirection: "column",
                     gap: 10,
-                    padding: "12px 14px",
-                    border: "1px solid " + C.border,
-                    borderRadius: 14,
+                    padding: "14px 16px",
+                    borderRadius: 20,
                     background: C.surface,
+                    boxShadow: C.shadow,
                 }}
             >
                 <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -1955,6 +2027,14 @@ export default function Roundtable(props) {
     const toggleNav = () => (narrow ? setNavOpen((v) => !v) : setNavCollapsed((v) => !v))
     const toggleRef = useRef(toggleNav)
     toggleRef.current = toggleNav
+    useEffect(() => {
+        if (typeof document === "undefined") return
+        const bg = theme === "light" ? "#F6F5FB" : "#0C0B14"
+        document.documentElement.style.background = bg
+        document.body.style.background = bg
+        const meta = document.querySelector("meta[name=theme-color]")
+        if (meta) meta.setAttribute("content", bg)
+    }, [theme])
     // Cmd+B on a Mac, Ctrl+B elsewhere, shows or hides the side list.
     useEffect(() => {
         const onKey = (e) => {
@@ -2099,12 +2179,19 @@ export default function Roundtable(props) {
                     display: "flex",
                     flexDirection: "column",
                     background: C.side,
-                    borderRight: "1px solid " + C.border,
                     overflowY: "auto",
                     padding: "12px 8px",
                     boxSizing: "border-box",
                     ...(narrow
-                        ? { position: "absolute", top: 0, bottom: 0, left: 0, zIndex: 9, boxShadow: "8px 0 32px rgba(0,0,0,.5)" }
+                        ? {
+                              position: "absolute",
+                              top: 0,
+                              bottom: 0,
+                              left: 0,
+                              zIndex: 9,
+                              boxShadow: C.shadowLg,
+                              borderRadius: "0 22px 22px 0",
+                          }
                         : {}),
                 }}
             >
@@ -2117,8 +2204,8 @@ export default function Roundtable(props) {
                         gap: 8,
                         padding: "9px 12px",
                         borderRadius: 11,
-                        border: "1px solid rgba(159,144,255,.35)",
-                        background: !chat ? C.accentBg : "transparent",
+                        border: 0,
+                        background: !chat ? C.accentBg : C.chip,
                         color: C.text,
                         font: "inherit",
                         fontWeight: 600,
@@ -2169,7 +2256,7 @@ export default function Roundtable(props) {
                     <button
                         className="airt-btn"
                         onClick={() => setSheet("projects")}
-                        style={{ ...smallBtn, margin: "2px 8px", justifyContent: "center", borderStyle: "dashed" }}
+                        style={{ ...smallBtn, margin: "2px 8px", justifyContent: "center" }}
                     >
                         + New project
                     </button>
@@ -2222,8 +2309,80 @@ export default function Roundtable(props) {
                     )
                 })}
                 <div style={{ flex: 1 }} />
-                <div style={{ padding: "16px 10px 4px", fontSize: 11, lineHeight: 1.5, color: C.faint }}>
-                    AI logos belong to their owners and are shown only to tell the AIs apart.
+                <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "16px 6px 2px" }}>
+                    <div
+                        role="radiogroup"
+                        aria-label="Appearance"
+                        style={{ display: "flex", padding: 3, borderRadius: 999, background: C.chip }}
+                    >
+                        {[
+                            [
+                                "light",
+                                "Light",
+                                "M12 3v2M12 19v2M5 12H3M21 12h-2M6.3 6.3 4.9 4.9M19.1 19.1l-1.4-1.4M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+                            ],
+                            ["dark", "Dark", "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"],
+                        ].map(([id, label, d]) => (
+                            <button
+                                key={id}
+                                role="radio"
+                                aria-checked={theme === id}
+                                onClick={() => setTheme(id)}
+                                style={{
+                                    flex: 1,
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    gap: 6,
+                                    height: 32,
+                                    border: 0,
+                                    borderRadius: 999,
+                                    background: theme === id ? C.surface : "transparent",
+                                    boxShadow: theme === id ? C.shadow : "none",
+                                    color: theme === id ? C.text : C.muted,
+                                    font: "inherit",
+                                    fontSize: 12,
+                                    fontWeight: 550,
+                                    cursor: "pointer",
+                                }}
+                            >
+                                <svg
+                                    width="14"
+                                    height="14"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    aria-hidden="true"
+                                >
+                                    <path d={d} />
+                                </svg>
+                                {label}
+                            </button>
+                        ))}
+                    </div>
+                    <div style={{ padding: "0 6px", fontSize: 11, lineHeight: 1.6, color: C.faint }}>
+                        <div>{"Build " + BUILD + (extVersion ? " · Bridge " + extVersion : "")}</div>
+                        <div style={{ color: C.muted }}>
+                            {"Designed with "}
+                            <svg
+                                width="12"
+                                height="12"
+                                viewBox="0 0 24 24"
+                                aria-label="love"
+                                role="img"
+                                style={{ verticalAlign: "-1px", fill: "#6E55F5" }}
+                            >
+                                <path d="M12 21.4 10.6 20C5.4 15.4 2 12.3 2 8.5 2 5.4 4.4 3 7.5 3c1.7 0 3.4.8 4.5 2.1C13.1 3.8 14.8 3 16.5 3 19.6 3 22 5.4 22 8.5c0 3.8-3.4 6.9-8.6 11.5L12 21.4z" />
+                            </svg>
+                            {" By "}
+                            <span style={{ color: C.text, fontWeight: 650 }}>Lalitya Krishnan</span>
+                            {" · © 2026 All rights reserved"}
+                        </div>
+                        <div>AI logos belong to their owners and are shown only to tell the AIs apart.</div>
+                    </div>
                 </div>
             </nav>
         )
@@ -2260,7 +2419,7 @@ export default function Roundtable(props) {
                 placeholder="GitHub token (ghp_… or github_pat_…)"
                 style={inputStyle}
             />
-            <div style={{ fontSize: 12, color: ghLogin ? "#4ADE80" : ghNote && ghNote !== "Checking…" ? "#FF6B5B" : C.faint }}>
+            <div style={{ fontSize: 12, color: ghLogin ? C.green : ghNote && ghNote !== "Checking…" ? C.red : C.faint }}>
                 {ghLogin
                     ? "Signed in to GitHub as @" + ghLogin
                     : ghNote || (ghToken ? "Click outside the box to check it" : "No token yet")}
@@ -2336,7 +2495,7 @@ export default function Roundtable(props) {
                             )}
                             {!p.none &&
                                 (confirmRemove === p.id ? (
-                                    <button className="airt-btn" style={{ ...smallBtn, color: "#FF6B5B" }} onClick={() => removeProject(p)}>
+                                    <button className="airt-btn" style={{ ...smallBtn, color: C.red }} onClick={() => removeProject(p)}>
                                         Remove?
                                     </button>
                                 ) : (
@@ -2410,7 +2569,7 @@ export default function Roundtable(props) {
                         style={inputStyle}
                     />
                 )}
-                {projNote && <div style={{ fontSize: 12, color: "#FF6B5B" }}>{projNote}</div>}
+                {projNote && <div style={{ fontSize: 12, color: C.red }}>{projNote}</div>}
                 <button
                     onClick={createProject}
                     disabled={!newProj.name.trim() || projBusy}
@@ -2451,7 +2610,7 @@ export default function Roundtable(props) {
                             ? "It’s " + LOG_FILE + " in " + project.repo + ", and you can edit it there."
                             : "It’s kept in this browser.")}
                 </div>
-                {projNote && <div style={{ fontSize: 12, color: "#FF6B5B" }}>{projNote}</div>}
+                {projNote && <div style={{ fontSize: 12, color: C.red }}>{projNote}</div>}
                 <pre
                     style={{
                         margin: 0,
@@ -2551,7 +2710,7 @@ export default function Roundtable(props) {
                                 {"Not connected: " + off.map((i) => i.name).join(", ")}
                             </div>
                         )}
-                        {c && (c.error || c.note) && <div style={{ fontSize: 12, color: "#FFB547" }}>{c.error || c.note}</div>}
+                        {c && (c.error || c.note) && <div style={{ fontSize: 12, color: C.amber }}>{c.error || c.note}</div>}
                         <div style={{ fontSize: 12, color: C.faint, lineHeight: 1.5 }}>{CONNECTOR_HOW[p.id]}</div>
                     </div>
                 )
@@ -2585,18 +2744,20 @@ export default function Roundtable(props) {
               : "Extension not found"
     const connColor = isRemote
         ? relayState === "open" && macOnline
-            ? "#4ADE80"
+            ? C.green
             : relayState === "open"
-              ? "#FF6B5B"
+              ? C.red
               : C.muted
         : conn === "connected"
-          ? "#4ADE80"
+          ? C.green
           : conn === "checking"
             ? C.muted
-            : "#FF6B5B"
+            : C.red
     return (
         <div
             ref={rootRef}
+            className="rt-root"
+            data-theme={theme}
             style={{
                 ...style,
                 position: "relative",
@@ -2621,29 +2782,42 @@ export default function Roundtable(props) {
                 </defs>
             </svg>
             <style>
-                {BRAND_CSS +
+                {THEME_VARS +
+                    BRAND_CSS +
                     "@keyframes airtPulse{0%,100%{opacity:.35}50%{opacity:1}}" +
                     ".airt-btn{transition:border-color .15s ease,color .15s ease,background .15s ease}" +
                     ".airt-noscroll{scrollbar-width:none}.airt-noscroll::-webkit-scrollbar{display:none}" +
+                    ".rt-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}" +
+                    ".rt-round{width:36px;height:36px;flex-shrink:0;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);display:grid;place-items:center;cursor:pointer;transition:background .15s,color .15s}" +
+                    ".rt-round:hover{background:var(--rt-chip2);color:var(--rt-text)}.rt-round:disabled{opacity:.4;cursor:default}" +
+                    ".rt-mode{position:relative;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 12px;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);font-size:13px;font-weight:550;flex-shrink:0;cursor:pointer}" +
+                    ".rt-mode:hover{background:var(--rt-chip2);color:var(--rt-text)}" +
+                    ".rt-mode select,.rt-model select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px}" +
+                    ".rt-pick{position:relative;display:inline-flex;align-items:center;height:36px;border-radius:999px;flex-shrink:0;transition:background .15s}" +
+                    ".rt-pick>button{width:36px;height:36px;border:0;border-radius:999px;background:transparent;display:grid;place-items:center;cursor:pointer;padding:0}" +
+                    ".rt-pick>button img{opacity:.42;filter:grayscale(1);transition:opacity .15s,filter .15s,transform .15s}" +
+                    ".rt-pick:hover>button img{opacity:.8}" +
+                    ".rt-pick.on{background:var(--rt-accent-bg)}.rt-pick.on>button img{opacity:1;filter:none}" +
+                    ".rt-pick.off>button{cursor:default}.rt-pick.off>button img{opacity:.22}" +
+                    ".rt-model{position:relative;display:inline-flex;align-items:center;gap:4px;height:36px;padding:0 10px 0 0;margin-left:-4px;color:var(--rt-muted);font-size:12px;font-weight:550}" +
+                    ".rt-send{width:38px;height:38px;flex-shrink:0;border:0;border-radius:999px;display:grid;place-items:center;background:var(--rt-chip2);color:var(--rt-faint);cursor:default;transition:background .15s,box-shadow .15s,transform .1s}" +
+                    ".rt-send.ready{background:#6E55F5;color:#fff;cursor:pointer;box-shadow:0 6px 18px rgba(110,85,245,.38)}.rt-send.ready:hover{background:#7C66FF}.rt-send.ready:active{transform:scale(.96)}" +
                     ".airt-logo-btn{position:relative;display:grid;place-items:center;width:36px;height:36px;margin:-7px;padding:0;border:0;border-radius:10px;background:transparent;cursor:pointer}" +
-                    ".airt-logo-btn:hover,.airt-logo-btn:focus-visible{background:#1C1A2A}" +
-                    ".rt-morph{overflow:visible;display:block}.rt-morph circle{transform-box:fill-box;transform-origin:center;transition:transform .28s cubic-bezier(.4,0,.2,1)}" +
-                    ".rt-morph .rail{opacity:0;transition:opacity .25s ease}" +
-                    ".airt-logo-btn:hover .rail,.airt-logo-btn:focus-visible .rail{opacity:1}" +
-                    ".airt-logo-btn:hover .m1,.airt-logo-btn:focus-visible .m1{transform:translate(-8px,-6px) scale(.55)}" +
-                    ".airt-logo-btn:hover .m2,.airt-logo-btn:focus-visible .m2{transform:translate(6px,-6px) scale(.55)}" +
-                    ".airt-logo-btn:hover .m3,.airt-logo-btn:focus-visible .m3{transform:translate(6px,6px) scale(.55)}" +
-                    ".airt-logo-btn:hover .m4,.airt-logo-btn:focus-visible .m4{transform:translate(-8px,6px) scale(.55)}" +
-                    ".airt-tip{position:absolute;left:0;top:calc(100% + 8px);white-space:nowrap;font-size:12px;font-weight:500;color:#F4F2FF;background:#1C1A2A;border:1px solid #3A3558;border-radius:8px;padding:6px 9px;opacity:0;pointer-events:none;transition:opacity .15s ease .25s;z-index:20;box-shadow:0 8px 24px rgba(0,0,0,.4)}" +
+                    ".rt-morph{overflow:visible;display:block}.rt-morph circle{transform-box:fill-box;transform-origin:center;transition:transform .32s cubic-bezier(.34,1.4,.5,1)}" +
+                    ".airt-logo-btn:hover .m1,.airt-logo-btn:focus-visible .m1{transform:translate(-7px,-7px) scale(.82)}" +
+                    ".airt-logo-btn:hover .m2,.airt-logo-btn:focus-visible .m2{transform:translate(7px,-7px) scale(.82)}" +
+                    ".airt-logo-btn:hover .m3,.airt-logo-btn:focus-visible .m3{transform:translate(7px,7px) scale(.82)}" +
+                    ".airt-logo-btn:hover .m4,.airt-logo-btn:focus-visible .m4{transform:translate(-7px,7px) scale(.82)}" +
+                    ".airt-tip{position:absolute;left:0;top:calc(100% + 8px);white-space:nowrap;font-size:12px;font-weight:500;color:var(--rt-text);background:var(--rt-surface);border:0;border-radius:10px;box-shadow:var(--rt-shadow-lg);padding:6px 9px;opacity:0;pointer-events:none;transition:opacity .15s ease .25s;z-index:20;box-shadow:0 8px 24px rgba(0,0,0,.4)}" +
                     ".airt-logo-btn:hover .airt-tip,.airt-logo-btn:focus-visible .airt-tip{opacity:1}" +
-                    "@media (prefers-reduced-motion: reduce){.rt-morph circle,.rt-morph .rail{transition:none}}" +
-                    ".airt-row:hover{background:#1C1A2A !important}.airt-row:hover .airt-x{opacity:1 !important}" +
+                    "@media (prefers-reduced-motion: reduce){.rt-morph circle{transition:none}}" +
+                    ".airt-row:hover{background:var(--rt-raised) !important}.airt-row:hover .airt-x{opacity:1 !important}" +
                     ".airt-btn:focus-visible,.airt-row:focus-visible,button:focus-visible{outline:2px solid #9F90FF;outline-offset:2px}" +
-                    ".airt-scroll::-webkit-scrollbar{width:10px}.airt-scroll::-webkit-scrollbar-thumb{background:#26233A;border-radius:10px;border:3px solid #0C0B14}" +
-                    ".airt-select{appearance:none;-webkit-appearance:none;background-color:rgba(255,255,255,.05);color:#F4F2FF;border:1px solid transparent;border-radius:999px;padding:4px 22px 4px 10px;font:inherit;font-size:12px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,#A6A1C2 50%),linear-gradient(135deg,#A6A1C2 50%,transparent 50%);background-position:calc(100% - 11px) 50%,calc(100% - 7px) 50%;background-size:4px 4px;background-repeat:no-repeat}.airt-select option{background:#14131F;color:#F4F2FF}" +
+                    ".airt-scroll::-webkit-scrollbar{width:10px}.airt-scroll::-webkit-scrollbar-thumb{background:var(--rt-line);border-radius:10px;border:3px solid var(--rt-bg)}" +
+                    ".airt-select{appearance:none;-webkit-appearance:none;background-color:var(--rt-chip);color:var(--rt-text);border:1px solid transparent;border-radius:999px;padding:4px 22px 4px 10px;font:inherit;font-size:12px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,var(--rt-muted) 50%),linear-gradient(135deg,var(--rt-muted) 50%,transparent 50%);background-position:calc(100% - 11px) 50%,calc(100% - 7px) 50%;background-size:4px 4px;background-repeat:no-repeat}.airt-select option{background:var(--rt-surface);color:var(--rt-text)}" +
                     ".airt-select:disabled{opacity:.4;cursor:default}" +
                     ".airt-input:focus{outline:none;border-color:#6E55F5 !important}" +
-                    ".airt-btn:hover{border-color:#3A3558 !important;color:#F4F2FF !important}"}
+                    ".airt-btn:hover{border-color:var(--rt-line2) !important;color:var(--rt-text) !important}"}
             </style>
             <div
                 style={{
@@ -2653,7 +2827,6 @@ export default function Roundtable(props) {
                     padding: narrow ? "10px 12px" : "12px 20px",
                     height: narrow ? 54 : 60,
                     boxSizing: "border-box",
-                    borderBottom: "1px solid " + C.border,
                     flexShrink: 0,
                     gap: 10,
                 }}
@@ -2680,17 +2853,6 @@ export default function Roundtable(props) {
                                     <Block size={22} state="thinking" />
                                 ) : (
                                     <svg className="rt-morph" viewBox="0 0 100 100" width="22" height="22" aria-hidden="true">
-                                        <rect
-                                            className="rail"
-                                            x="6"
-                                            y="6"
-                                            width="88"
-                                            height="88"
-                                            rx="22"
-                                            fill="none"
-                                            stroke="#9F90FF"
-                                            strokeWidth="7"
-                                        />
                                         {BLOCK_POS.map(([x, y], i) => (
                                             <circle key={i} className={"m" + (i + 1)} cx={x} cy={y} r="19" fill={IRIS[i]} />
                                         ))}
@@ -2729,7 +2891,7 @@ export default function Roundtable(props) {
                             fontSize: 12,
                             color: C.muted,
                             padding: "6px 10px",
-                            border: "1px solid " + C.border,
+                            background: C.chip,
                             borderRadius: 999,
                         }}
                     >
@@ -2858,195 +3020,20 @@ export default function Roundtable(props) {
                                 setDragging(false)
                             }}
                             style={{
-                                maxWidth: 1180,
+                                maxWidth: 860,
                                 margin: "0 auto",
                                 background: C.surface,
-                                border: "1px solid " + (dragging ? "#6E55F5" : C.border),
-                                borderRadius: 18,
-                                padding: 12,
+                                borderRadius: 26,
+                                padding: narrow ? "8px 8px 8px" : "12px 12px 10px",
                                 display: "flex",
                                 flexDirection: "column",
-                                gap: 10,
-                                boxShadow: "0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.25)",
+                                gap: 6,
+                                boxShadow: (dragging ? "0 0 0 2px #6E55F5, " : "") + C.shadowLg,
+                                transition: "box-shadow .15s ease",
                             }}
                         >
-                            <div
-                                style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 10,
-                                    flexWrap: "wrap",
-                                }}
-                            >
-                                <div
-                                    role="radiogroup"
-                                    aria-label="Mode"
-                                    className="airt-scroll airt-noscroll"
-                                    style={{
-                                        display: "flex",
-                                        gap: 2,
-                                        padding: 3,
-                                        background: C.bg,
-                                        border: "1px solid " + C.border,
-                                        borderRadius: 999,
-                                        overflowX: "auto",
-                                        maxWidth: "100%",
-                                    }}
-                                >
-                                    {MODES.map((m) => (
-                                        <button
-                                            key={m.id}
-                                            role="radio"
-                                            aria-checked={mode === m.id}
-                                            title={m.hint}
-                                            onClick={() => setMode(m.id)}
-                                            style={{
-                                                background: mode === m.id ? C.raised : "transparent",
-                                                color: mode === m.id ? C.text : C.muted,
-                                                border: "1px solid " + (mode === m.id ? C.borderStrong : "transparent"),
-                                                borderRadius: 999,
-                                                padding: "4px 12px",
-                                                font: "inherit",
-                                                fontSize: 12,
-                                                fontWeight: 550,
-                                                cursor: "pointer",
-                                                flexShrink: 0,
-                                            }}
-                                        >
-                                            {m.label}
-                                        </button>
-                                    ))}
-                                </div>
-                                {MODE_NOTE[mode] && !narrow && (
-                                    <span
-                                        style={{
-                                            color: C.faint,
-                                            fontSize: 12,
-                                        }}
-                                    >
-                                        {MODE_NOTE[mode]}
-                                    </span>
-                                )}
-                            </div>
-                            <div
-                                className="airt-scroll airt-noscroll"
-                                style={{
-                                    display: "flex",
-                                    flexWrap: narrow ? "nowrap" : "wrap",
-                                    overflowX: narrow ? "auto" : "visible",
-                                    gap: 8,
-                                    paddingBottom: narrow ? 2 : 0,
-                                }}
-                            >
-                                {PROVIDERS.filter((p) => !!allowedModels(mode, p.id)).map((p) => {
-                                    const allowed = allowedModels(mode, p.id)
-                                    if (offline(p.id)) {
-                                        return (
-                                            <button
-                                                key={p.id}
-                                                className="airt-btn"
-                                                onClick={() => !extDown && openSite(p.id)}
-                                                title={offlineWhy(p.id)}
-                                                aria-label={p.name + ", offline"}
-                                                aria-disabled="true"
-                                                style={{
-                                                    ...pill(false),
-                                                    padding: extDown ? "5px 8px" : "5px 12px 5px 8px",
-                                                    cursor: extDown ? "default" : "pointer",
-                                                    font: "inherit",
-                                                }}
-                                            >
-                                                <span style={{ display: "inline-flex", opacity: 0.35, filter: "grayscale(1)" }}>
-                                                    <AiLogo id={p.id} size={20} />
-                                                </span>
-                                                {!extDown && <span style={{ fontSize: 12, color: C.faint }}>Sign in</span>}
-                                            </button>
-                                        )
-                                    }
-                                    const on = !!selected[p.id]
-                                    return (
-                                        <div key={p.id} style={pill(on)}>
-                                            <button
-                                                onClick={() => toggle(p.id)}
-                                                aria-pressed={on}
-                                                aria-label={p.name}
-                                                title={(on ? "Asking " : "Ask ") + p.name}
-                                                style={{
-                                                    display: "flex",
-                                                    alignItems: "center",
-                                                    gap: 8,
-                                                    background: "transparent",
-                                                    border: 0,
-                                                    color: "inherit",
-                                                    font: "inherit",
-                                                    cursor: "pointer",
-                                                    padding: 0,
-                                                }}
-                                            >
-                                                <span
-                                                    style={{
-                                                        display: "inline-flex",
-                                                        opacity: on ? 1 : 0.55,
-                                                        filter: on ? "none" : "grayscale(1)",
-                                                        transition: "all .15s ease",
-                                                    }}
-                                                >
-                                                    <AiLogo id={p.id} size={20} />
-                                                </span>
-                                                {p.id === "muse" && (
-                                                    <span
-                                                        style={{
-                                                            fontSize: 10,
-                                                            color: C.faint,
-                                                            border: "1px solid " + C.border,
-                                                            borderRadius: 6,
-                                                            padding: "1px 5px",
-                                                        }}
-                                                    >
-                                                        beta
-                                                    </span>
-                                                )}
-                                            </button>
-                                            <select
-                                                className="airt-select"
-                                                disabled={!on}
-                                                value={pickFor(mode, p.id)}
-                                                onChange={(e) => {
-                                                    const v = e.target.value
-                                                    if (mode === "chat")
-                                                        setChosenModel((m) => ({
-                                                            ...m,
-                                                            [p.id]: v,
-                                                        }))
-                                                    else
-                                                        setModePicks((m) => ({
-                                                            ...m,
-                                                            [mode + ":" + p.id]: v,
-                                                        }))
-                                                }}
-                                                aria-label={p.name + " model"}
-                                            >
-                                                {allowed
-                                                    .concat(allowed.indexOf(pickFor(mode, p.id)) < 0 ? [pickFor(mode, p.id)] : [])
-                                                    .map((m) => (
-                                                        <option key={m} value={m}>
-                                                            {m}
-                                                        </option>
-                                                    ))}
-                                            </select>
-                                        </div>
-                                    )
-                                })}
-                            </div>
                             {(files.length > 0 || !!fileNote || (conn === "connected" && !!extVersion && !hasNew)) && (
-                                <div
-                                    style={{
-                                        display: "flex",
-                                        flexWrap: "wrap",
-                                        gap: 6,
-                                        alignItems: "center",
-                                    }}
-                                >
+                                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "2px 4px" }}>
                                     {files.map((f, i) => (
                                         <Chip
                                             key={i + f.name}
@@ -3054,26 +3041,12 @@ export default function Roundtable(props) {
                                             onRemove={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
                                         />
                                     ))}
-                                    {fileNote && (
-                                        <span
-                                            style={{
-                                                fontSize: 12,
-                                                color: "#FFB547",
-                                            }}
-                                        >
-                                            {fileNote}
-                                        </span>
-                                    )}
+                                    {fileNote && <span style={{ fontSize: 12, color: C.amber }}>{fileNote}</span>}
                                     {conn === "connected" && !!extVersion && !hasNew && (
-                                        <span
-                                            style={{
-                                                fontSize: 12,
-                                                color: "#FFB547",
-                                            }}
-                                        >
+                                        <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.7.0 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.8.0 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
@@ -3099,46 +3072,37 @@ export default function Roundtable(props) {
                                     activeTargets.length
                                         ? MODE_ASK[mode] + activeTargets.map((t) => NAME[t]).join(", ") + "…"
                                         : mode === "chat"
-                                          ? "Pick at least one AI above"
+                                          ? "Pick at least one AI below"
                                           : "Pick at least one AI that can do " + MODE_WORD[mode]
                                 }
-                                rows={narrow ? 2 : 3}
+                                rows={narrow ? 2 : 2}
                                 style={{
                                     width: "100%",
                                     boxSizing: "border-box",
                                     resize: "none",
                                     background: "transparent",
-                                    border: "1px solid transparent",
-                                    borderRadius: 10,
+                                    border: 0,
+                                    outline: "none",
                                     color: C.text,
                                     font: "inherit",
-                                    fontSize: narrow ? 16 : 15,
+                                    fontSize: 16,
                                     lineHeight: 1.5,
                                     padding: "6px 8px",
                                 }}
                             />
-                            <div
-                                style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 14,
-                                    flexWrap: "wrap",
-                                }}
-                            >
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                                 <input
                                     ref={fileInputRef}
                                     type="file"
                                     multiple={true}
-                                    style={{
-                                        display: "none",
-                                    }}
+                                    style={{ display: "none" }}
                                     onChange={(e) => {
                                         addFiles(e.target.files)
                                         e.target.value = ""
                                     }}
                                 />
                                 <button
-                                    className="airt-btn"
+                                    className="rt-round"
                                     onClick={() => fileInputRef.current && fileInputRef.current.click()}
                                     disabled={isRemote}
                                     title={
@@ -3147,18 +3111,10 @@ export default function Roundtable(props) {
                                             : "Attach files (or drop or paste them here)"
                                     }
                                     aria-label="Attach files"
-                                    style={{
-                                        ...smallBtn,
-                                        display: "flex",
-                                        alignItems: "center",
-                                        gap: 6,
-                                        padding: "5px 9px",
-                                        opacity: isRemote ? 0.4 : 1,
-                                    }}
                                 >
                                     <svg
-                                        width="14"
-                                        height="14"
+                                        width="16"
+                                        height="16"
                                         viewBox="0 0 24 24"
                                         fill="none"
                                         stroke="currentColor"
@@ -3167,51 +3123,129 @@ export default function Roundtable(props) {
                                         strokeLinejoin="round"
                                         aria-hidden="true"
                                     >
-                                        <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                                        <path d="M12 5v14M5 12h14" />
                                     </svg>
-                                    {narrow ? null : "Attach"}
                                 </button>
+                                <label className="rt-mode" title={(MODES.find((m) => m.id === mode) || {}).hint}>
+                                    <span>{(MODES.find((m) => m.id === mode) || { label: "Chat" }).label}</span>
+                                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                                        <path
+                                            d="M2 4l3 3 3-3"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth="1.5"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                        />
+                                    </svg>
+                                    <select aria-label="Mode" value={mode} onChange={(e) => setMode(e.target.value)}>
+                                        {MODES.map((m) => (
+                                            <option key={m.id} value={m.id}>
+                                                {m.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
                                 <div
-                                    style={{
-                                        flex: 1,
-                                    }}
-                                />
-                                <span
-                                    style={{
-                                        color: C.faint,
-                                        fontSize: 12,
-                                    }}
+                                    className="airt-noscroll"
+                                    style={{ display: "flex", alignItems: "center", gap: 2, overflowX: "auto", minWidth: 0, flex: 1 }}
                                 >
-                                    {running ? (
-                                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                                            <Block size={14} state="thinking" />
-                                            Working…
-                                        </span>
-                                    ) : narrow ? (
-                                        ""
-                                    ) : (
-                                        "⌘ Enter to send"
-                                    )}
-                                </span>
+                                    {PROVIDERS.filter((p) => !!allowedModels(mode, p.id)).map((p) => {
+                                        const allowed = allowedModels(mode, p.id)
+                                        const off = offline(p.id)
+                                        const on = !off && !!selected[p.id]
+                                        const model = pickFor(mode, p.id)
+                                        const name = p.name + (p.id === "muse" ? " (beta)" : "")
+                                        return (
+                                            <div key={p.id} className={"rt-pick" + (on ? " on" : "") + (off ? " off" : "")}>
+                                                {off ? (
+                                                    <button
+                                                        onClick={() => !extDown && openSite(p.id)}
+                                                        title={offlineWhy(p.id)}
+                                                        aria-label={p.name + ", offline"}
+                                                        aria-disabled="true"
+                                                    >
+                                                        <AiLogo id={p.id} size={18} />
+                                                    </button>
+                                                ) : (
+                                                    <button
+                                                        onClick={() => toggle(p.id)}
+                                                        aria-pressed={on}
+                                                        aria-label={p.name}
+                                                        title={on ? "Asking " + name + " · " + model : "Ask " + name}
+                                                    >
+                                                        <AiLogo id={p.id} size={18} />
+                                                    </button>
+                                                )}
+                                                {on && (
+                                                    <span className="rt-model" title={p.name + " model: " + model}>
+                                                        {model !== "Auto" && <span>{model}</span>}
+                                                        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                                                            <path
+                                                                d="M2 4l3 3 3-3"
+                                                                fill="none"
+                                                                stroke="currentColor"
+                                                                strokeWidth="1.5"
+                                                                strokeLinecap="round"
+                                                                strokeLinejoin="round"
+                                                            />
+                                                        </svg>
+                                                        <select
+                                                            aria-label={p.name + " model"}
+                                                            value={model}
+                                                            onChange={(e) => {
+                                                                const v = e.target.value
+                                                                if (mode === "chat") setChosenModel((m) => ({ ...m, [p.id]: v }))
+                                                                else setModePicks((m) => ({ ...m, [mode + ":" + p.id]: v }))
+                                                            }}
+                                                        >
+                                                            {allowed.concat(allowed.indexOf(model) < 0 ? [model] : []).map((m) => (
+                                                                <option key={m} value={m}>
+                                                                    {m}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    </span>
+                                                )}
+                                            </div>
+                                        )
+                                    })}
+                                </div>
+                                {running && (
+                                    <span
+                                        style={{
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            gap: 6,
+                                            color: C.faint,
+                                            fontSize: 12,
+                                            flexShrink: 0,
+                                        }}
+                                    >
+                                        <Block size={14} state="thinking" />
+                                        {narrow ? "" : "Working…"}
+                                    </span>
+                                )}
                                 <button
+                                    className={"rt-send" + (canSend ? " ready" : "")}
                                     onClick={send}
                                     disabled={!canSend}
-                                    style={{
-                                        background: canSend ? C.accent : C.raised,
-                                        color: canSend ? "#FFFFFF" : C.faint,
-                                        border: 0,
-                                        borderRadius: 11,
-                                        padding: "9px 18px",
-                                        fontWeight: 600,
-                                        boxShadow: canSend ? "0 6px 18px rgba(110,85,245,.35)" : "none",
-                                        transition: "all .15s ease",
-                                        fontFamily: "inherit",
-                                        fontSize: 14,
-                                        cursor: canSend ? "pointer" : "default",
-                                        marginLeft: "auto",
-                                    }}
+                                    title={isMac ? "Send (⌘ Enter)" : "Send (Ctrl+Enter)"}
                                 >
-                                    Send
+                                    <svg
+                                        width="16"
+                                        height="16"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2.4"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        aria-hidden="true"
+                                    >
+                                        <path d="M12 19V5M5 12l7-7 7 7" />
+                                    </svg>
+                                    <span className="rt-sr">Send</span>
                                 </button>
                             </div>
                         </div>
@@ -3230,13 +3264,13 @@ export default function Roundtable(props) {
                         maxHeight: "calc(100% - 80px)",
                         overflowY: "auto",
                         background: C.surface,
-                        border: "1px solid " + C.borderStrong,
-                        borderRadius: 16,
-                        padding: 18,
+                        border: 0,
+                        borderRadius: 22,
+                        padding: 20,
                         display: "flex",
                         flexDirection: "column",
                         gap: 16,
-                        boxShadow: "0 2px 4px rgba(0,0,0,.4), 0 16px 40px rgba(0,0,0,.45)",
+                        boxShadow: C.shadowLg,
                         zIndex: 5,
                     }}
                     className="airt-scroll"
@@ -3391,7 +3425,7 @@ export default function Roundtable(props) {
                             <span
                                 style={{
                                     fontSize: 12,
-                                    color: relayState === "open" ? "#4ADE80" : C.faint,
+                                    color: relayState === "open" ? C.green : C.faint,
                                 }}
                             >
                                 {relayState === "open"
@@ -3460,10 +3494,10 @@ export default function Roundtable(props) {
 const inputStyle = {
     width: "100%",
     boxSizing: "border-box",
-    background: "#0C0B14",
-    border: "1px solid #26233A",
+    background: "var(--rt-bg)",
+    border: "1px solid var(--rt-line)",
     borderRadius: 10,
-    color: "#F4F2FF",
+    color: "var(--rt-text)",
     font: "inherit",
     fontSize: 13,
     padding: "8px 10px",
@@ -3512,7 +3546,7 @@ function Block(props) {
     const delays = state === "connecting" ? [0, 0.25, 0.5, 0.75] : null
     const dots =
         state === "offline"
-            ? BLOCK_POS.map(([x, y], i) => <circle key={i} cx={x} cy={y} r="16" fill="none" stroke={C.faint} strokeWidth="5" />)
+            ? BLOCK_POS.map(([x, y], i) => <circle key={i} cx={x} cy={y} r="16" fill="none" strokeWidth="5" style={{ stroke: C.faint }} />)
             : BLOCK_POS.map(([x, y], i) => (
                   <circle
                       key={i}
@@ -3520,8 +3554,12 @@ function Block(props) {
                       cx={x}
                       cy={y}
                       r="19"
-                      fill={fills[i]}
-                      style={{ "--dx": TO_CENTRE[i][0], "--dy": TO_CENTRE[i][1], animationDelay: delays ? delays[i] + "s" : undefined }}
+                      style={{
+                          fill: fills[i],
+                          "--dx": TO_CENTRE[i][0],
+                          "--dy": TO_CENTRE[i][1],
+                          animationDelay: delays ? delays[i] + "s" : undefined,
+                      }}
                   />
               ))
     const inner = group ? <g className={group}>{dots}</g> : dots
@@ -3537,6 +3575,7 @@ function AiLogo(props) {
     return (
         <img
             src={LOGO[props.id]}
+            className={"rt-logo-" + props.id}
             alt=""
             width={s}
             height={s}
@@ -3571,7 +3610,7 @@ function Toggle(props) {
                 background: "transparent",
                 border: 0,
                 padding: 0,
-                color: disabled ? "#6E6A8A" : "#A6A1C2",
+                color: disabled ? "var(--rt-faint)" : "var(--rt-muted)",
                 font: "inherit",
                 fontSize: 13,
                 cursor: disabled ? "default" : "pointer",
@@ -3582,7 +3621,7 @@ function Toggle(props) {
                     width: 28,
                     height: 16,
                     borderRadius: 16,
-                    background: on && !disabled ? "#6E55F5" : "#26233A",
+                    background: on && !disabled ? "#6E55F5" : "var(--rt-line)",
                     display: "flex",
                     alignItems: "center",
                     padding: 2,
@@ -3596,7 +3635,7 @@ function Toggle(props) {
                         width: 12,
                         height: 12,
                         borderRadius: 12,
-                        background: on && !disabled ? "#FFFFFF" : "#6E6A8A",
+                        background: on && !disabled ? "#FFFFFF" : "var(--rt-faint)",
                     }}
                 />
             </span>
@@ -3612,12 +3651,12 @@ function Chip(props) {
                 alignItems: "center",
                 gap: 6,
                 maxWidth: 320,
-                background: "#1C1A2A",
-                border: "1px solid #26233A",
+                background: "var(--rt-raised)",
+                border: "1px solid var(--rt-line)",
                 borderRadius: 999,
                 padding: "3px 4px 3px 10px",
                 fontSize: 12,
-                color: "#F4F2FF",
+                color: "var(--rt-text)",
             }}
         >
             <span
@@ -3635,7 +3674,7 @@ function Chip(props) {
                 style={{
                     background: "transparent",
                     border: 0,
-                    color: "#A6A1C2",
+                    color: "var(--rt-muted)",
                     cursor: "pointer",
                     fontSize: 14,
                     lineHeight: 1,
@@ -3670,7 +3709,7 @@ function MediaList(props) {
                                 display: "block",
                                 borderRadius: 10,
                                 overflow: "hidden",
-                                border: "1px solid #26233A",
+                                border: "1px solid var(--rt-line)",
                                 maxWidth: "100%",
                             }}
                         >
@@ -3682,7 +3721,7 @@ function MediaList(props) {
                                     maxWidth: "100%",
                                     maxHeight: 360,
                                     objectFit: "contain",
-                                    background: "#0C0B14",
+                                    background: "var(--rt-bg)",
                                 }}
                             />
                         </a>
@@ -3692,8 +3731,8 @@ function MediaList(props) {
                 const label = m.kind === "video" ? "video" : m.kind === "gif" ? "GIF" : m.kind === "image" ? "picture" : "file"
                 const look = {
                     fontSize: 12,
-                    color: "#F4F2FF",
-                    border: "1px solid #26233A",
+                    color: "var(--rt-text)",
+                    border: "1px solid var(--rt-line)",
                     borderRadius: 8,
                     padding: "6px 10px",
                     textDecoration: "none",
@@ -3709,7 +3748,7 @@ function MediaList(props) {
                         key={i}
                         style={{
                             ...look,
-                            color: "#A6A1C2",
+                            color: "var(--rt-muted)",
                         }}
                     >
                         {"The "}
@@ -3755,33 +3794,14 @@ function EmptyState(props) {
             <div style={{ color: C.muted, maxWidth: 480, lineHeight: 1.6, fontSize: 15 }}>
                 Your own AI accounts, side by side in one place. Pick one or several; each answer gets its own tab.
             </div>
-            <div style={{ display: "flex", gap: 10, marginTop: 4 }} aria-label="Claude, ChatGPT, Gemini and Muse">
-                {PROVIDERS.map((p) => (
-                    <span
-                        key={p.id}
-                        title={p.name}
-                        style={{
-                            width: 40,
-                            height: 40,
-                            borderRadius: 12,
-                            display: "grid",
-                            placeItems: "center",
-                            background: C.surface,
-                            border: "1px solid " + C.border,
-                        }}
-                    >
-                        <AiLogo id={p.id} size={20} />
-                    </span>
-                ))}
-            </div>
             {narrow && conn !== "connected" && (
                 <div
                     style={{
                         marginTop: 8,
-                        background: C.raised,
-                        border: "1px solid " + C.borderStrong,
-                        borderRadius: 12,
-                        padding: "10px 14px",
+                        background: C.surface,
+                        boxShadow: C.shadow,
+                        borderRadius: 16,
+                        padding: "12px 16px",
                         fontSize: 13,
                         lineHeight: 1.5,
                         maxWidth: 520,
@@ -3806,7 +3826,7 @@ function EmptyState(props) {
                     }}
                 >
                     {steps.map((s, i) => (
-                        <div key={i} style={{ background: C.surface, border: "1px solid " + C.border, borderRadius: 16, padding: 16 }}>
+                        <div key={i} style={{ background: C.surface, borderRadius: 20, padding: 18, boxShadow: C.shadow }}>
                             <div
                                 style={{
                                     width: 22,
