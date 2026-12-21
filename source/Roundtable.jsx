@@ -2870,15 +2870,12 @@ export default function Roundtable(props) {
                                 aria-expanded={shown}
                                 aria-keyshortcuts="Meta+B Control+B"
                             >
-                                {running ? (
-                                    <Block size={22} state="thinking" />
-                                ) : (
-                                    <svg className="rt-morph" viewBox="0 0 100 100" width="22" height="22" aria-hidden="true">
-                                        {BLOCK_POS.map(([x, y], i) => (
-                                            <circle key={i} className={"m" + (i + 1)} cx={x} cy={y} r="19" fill={IRIS[i]} />
-                                        ))}
-                                    </svg>
-                                )}
+                                {/* The header mark only moves for the side list (on hover); work in progress shows by each answer. */}
+                                <svg className="rt-morph" viewBox="0 0 100 100" width="22" height="22" aria-hidden="true">
+                                    {BLOCK_POS.map(([x, y], i) => (
+                                        <circle key={i} className={"m" + (i + 1)} cx={x} cy={y} r="19" fill={IRIS[i]} />
+                                    ))}
+                                </svg>
                                 <span className="airt-tip" role="tooltip">
                                     {label}
                                     <span style={{ color: C.faint, marginLeft: 8 }}>{isMac ? "⌘B" : "Ctrl+B"}</span>
