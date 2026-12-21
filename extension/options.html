@@ -4,12 +4,13 @@
 <meta charset="utf-8">
 <title>Roundtable</title>
 <link rel="icon" href="icons/icon32.png">
+<meta name="color-scheme" content="dark">
 <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <div class="wrap">
     <header>
-      <img src="icons/icon48.png" width="28" height="28" alt="">
+      <svg id="mark" class="mark connecting" viewBox="0 0 100 100" aria-hidden="true"><g class="g"><circle cx="29" cy="29" r="19" fill="#D2CBFF"/><circle cx="71" cy="29" r="19" fill="#9F90FF"/><circle cx="71" cy="71" r="19" fill="#6E55F5"/><circle cx="29" cy="71" r="19" fill="#3F2BB5"/></g></svg>
       <div class="brand">
         <div class="name">Roundtable</div>
         <div class="sub">Browser bridge <span id="version"></span></div>
@@ -32,14 +33,14 @@
 
     <div class="label">AI accounts</div>
     <section id="sites" class="list"></section>
-    <p class="hint">“Ready” means the chat box is showing. If a site asks you to sign in, do that once in its tab.</p>
+    <p class="hint">Signed-out AIs show greyed out in Roundtable. Sign in once in its tab to bring it back.</p>
 
     <details id="settings">
       <summary>Settings</summary>
       <div class="field">
         <div class="field-label">Extension ID</div>
         <div class="id-row"><code id="extId"></code><button id="copyId" class="ghost small">Copy</button></div>
-        <div class="field-hint">Your Roundtable page in Framer must use this ID (the Extension ID field on the Roundtable component).</div>
+        <div class="field-hint">Roundtable uses this ID to find the extension. It stays the same when you update.</div>
       </div>
       <div class="field">
         <div class="field-label">Roundtable addresses allowed</div>
@@ -49,6 +50,7 @@
         <div class="row"><button id="save" class="primary small">Save</button><span id="saved" class="saved"></span></div>
       </div>
     </details>
+    <p class="legal">AI logos belong to their owners and are shown only to tell the AIs apart.</p>
   </div>
   <script src="options.js"></script>
 </body>

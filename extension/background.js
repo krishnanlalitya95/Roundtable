@@ -44,8 +44,16 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
   const home = homeUrl && homeUrl.startsWith("https://" + p.host) ? homeUrl : p.home;
   // A Roundtable project carries on in the same chat on each site when it can.
   const resume = !newChat && chatUrl && sameSite(chatUrl, providerId) ? chatUrl : "";
-  const [existing] = await chrome.tabs.query({ url: `https://${p.host}/*` });
-  let tab = existing;
+  const found = await chrome.tabs.query({ url: `https://${p.host}/*` });
+  // Prefer a tab that's loaded; Chrome unloads tabs it hasn't used in a while.
+  let tab = found.find((t) => !t.discarded && t.status !== "unloaded") || found[0];
+  if (tab && (tab.discarded || tab.status === "unloaded") && !newChat && !resume) {
+    await chrome.tabs.reload(tab.id).catch(() => {});
+    await sleep(500);
+    await waitForComplete(tab.id);
+    await sleep(2000);
+    return tab.id;
+  }
   if (!tab) {
     tab = await chrome.tabs.create({ url: resume || home, active: false });
   } else if (newChat) {
@@ -75,14 +83,14 @@ function stripUrl(u) {
   }
 }
 
-async function ensureContentScript(tabId) {
+async function pingTab(tabId) {
   for (let i = 0; i < 10; i++) {
     try {
       const res = await chrome.tabs.sendMessage(tabId, { type: "ping" });
       if (res && res.ok) return res;
     } catch (e) {
       if (i === 1) {
-        // Tab was open before the extension was installed: inject now.
+        // Tab was open before the extension was installed or updated: inject now.
         await chrome.scripting
           .executeScript({ target: { tabId }, files: ["providers.js", "content.js"] })
           .catch(() => {});
@@ -90,6 +98,20 @@ async function ensureContentScript(tabId) {
     }
     await sleep(700);
   }
+  return null;
+}
+
+async function ensureContentScript(tabId) {
+  const res = await pingTab(tabId);
+  if (res) return res;
+  // Still no answer: the tab is stuck or was unloaded. Reload it once and try again,
+  // so a dropped tab doesn't show up as a disconnected AI.
+  await chrome.tabs.reload(tabId).catch(() => {});
+  await sleep(500);
+  await waitForComplete(tabId);
+  await sleep(2500);
+  const again = await pingTab(tabId);
+  if (again) return again;
   throw new Error("Couldn’t connect to the tab. Reload it and try again.");
 }
 
@@ -237,7 +259,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
   port.onMessage.addListener(async (msg) => {
     if (!(await allowed)) return;
     if (msg.type === "hello") {
-      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume"] });
+      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites"] });
     } else if (msg.type === "run" && msg.jobId && typeof msg.prompt === "string") {
       jobs.set(msg.jobId, port);
       const files = cleanFiles(msg.files);
@@ -248,6 +270,12 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       answerHistory(port, msg);
     } else if (msg.type === "openSite" && AIRT_PROVIDERS[msg.provider]) {
       ensureTab(msg.provider, { newChat: false }).then((id) => chrome.tabs.update(id, { active: true }));
+    } else if (msg.type === "sites" && msg.reqId) {
+      // Which AIs are signed in, for greying out the ones that aren't.
+      Promise.all(Object.keys(AIRT_PROVIDERS).map(siteStatus)).then(
+        (sites) => send(port, { type: "reply", reqId: msg.reqId, ok: true, data: sites.map((s) => ({ id: s.id, state: s.state })) }),
+        (e) => send(port, { type: "reply", reqId: msg.reqId, ok: false, error: e.message || String(e) }),
+      );
     }
   });
   port.onDisconnect.addListener(() => {
@@ -300,20 +328,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 const pages = new Map();
 let keepAlive = null;
 
-const BRAND = { on: "#4ADE80", off: "#34343B", blocked: "#F87171", text: "#0D0D0F", textOff: "#EDEDEF" };
+const BRAND = { on: "#6E55F5", off: "#3A3558", blocked: "#FFB547", text: "#FFFFFF", textOff: "#F4F2FF", textBlocked: "#0C0B14" };
 
 async function updateBadge() {
   const { lastBlocked } = await chrome.storage.session.get("lastBlocked").catch(() => ({}));
   const connected = pages.size > 0;
-  let text = "OFF", color = BRAND.off, textColor = BRAND.textOff, title = "Roundtable: not connected";
+  let text = "", color = BRAND.off, textColor = BRAND.textOff, title = "Roundtable: not connected";
   if (connected) {
     text = "ON"; color = BRAND.on; textColor = BRAND.text;
     title = "Roundtable: connected";
   } else if (lastBlocked) {
-    text = "!"; color = BRAND.blocked; textColor = BRAND.text;
+    text = "!"; color = BRAND.blocked; textColor = BRAND.textBlocked;
     title = "Roundtable: your page was blocked. Click to allow it.";
   }
   try {
+    // The toolbar mark is in colour while a Roundtable page is connected, grey when not.
+    const set = connected ? "icons/icon" : "icons/off";
+    await chrome.action.setIcon({ path: { 16: set + "16.png", 32: set + "32.png", 48: set + "48.png", 128: set + "128.png" } });
     await chrome.action.setBadgeText({ text });
     await chrome.action.setBadgeBackgroundColor({ color });
     if (chrome.action.setBadgeTextColor) await chrome.action.setBadgeTextColor({ color: textColor });

@@ -1,5 +1,5 @@
 // Roundtable popup: shows whether a Roundtable page is connected, and the state of each AI site.
-const TINT = { claude: "#D97757", chatgpt: "#10A37F", gemini: "#5B8DEF", muse: "#F472B6" };
+const LOGO = { claude: "logos/claude-color.svg", chatgpt: "logos/openai.svg", gemini: "logos/gemini-color.svg", muse: "logos/metaai-color.svg" };
 const ORDER = ["claude", "chatgpt", "gemini", "muse"];
 const $ = (id) => document.getElementById(id);
 
@@ -27,6 +27,11 @@ function button(label, cls, onClick) {
 
 function setMain(kind, headline, detailNodes, actions) {
   $("dot").className = "dot " + kind;
+  $("main").className = "card" + (kind === "on" ? " on" : "");
+  // The mark breathes while connected and fills seat by seat while it waits.
+  const mark = $("mark");
+  mark.setAttribute("class", "mark" + (kind === "on" ? "" : " connecting"));
+  mark.querySelector("g").setAttribute("class", kind === "on" ? "breathe" : "");
   $("headline").textContent = headline;
   const d = $("detail");
   d.textContent = "";
@@ -43,8 +48,8 @@ function code(text) {
 }
 
 const SITE_STATE = {
-  ready: { text: "Ready", cls: "ready", action: "Show" },
-  signin: { text: "Sign in needed", cls: "signin", action: "Open" },
+  ready: { text: "Signed in", cls: "ready", action: "Show" },
+  signin: { text: "Signed out", cls: "signin", action: "Sign in" },
   unknown: { text: "Open, reload to check", cls: "", action: "Reload" },
   closed: { text: "Not open", cls: "", action: "Open" },
 };
@@ -58,10 +63,11 @@ function renderSites(sites) {
     if (!s) continue;
     const st = SITE_STATE[s.state] || SITE_STATE.closed;
     const row = document.createElement("div");
-    row.className = "site";
-    const tint = document.createElement("span");
-    tint.className = "tint";
-    tint.style.background = TINT[id] || "#8b8b94";
+    row.className = "site" + (s.state === "signin" ? " offline" : "");
+    const tint = document.createElement("img");
+    tint.className = "logo";
+    tint.alt = "";
+    if (LOGO[id]) tint.src = LOGO[id];
     const name = document.createElement("span");
     name.className = "site-name";
     name.textContent = s.name;
@@ -115,7 +121,7 @@ async function refresh() {
   } else if (s.openPages.length) {
     const p = s.openPages[0];
     setMain("warn", "Roundtable is open but not connected", [
-      "Reload the page to connect. If it still says “Extension not found”, the Extension ID on your Framer page must be ",
+      "Reload the page to connect. If it still can’t find the extension, its ID should be ",
       code(s.id),
       ".",
     ], [button("Reload Roundtable", "primary small", async () => {

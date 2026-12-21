@@ -98,10 +98,50 @@
     return tail;
   }
 
+  // Parts of a reply that aren't the answer: thinking or search steps, buttons,
+  // and labels meant for screen readers.
+  const NOT_ANSWER = [
+    "button",
+    "details",
+    "[role='button']",
+    "[aria-hidden='true']",
+    ".sr-only",
+    "[class*='thinking' i]",
+    "[data-testid*='thinking' i]",
+    "[data-testid*='reasoning' i]",
+    "[class*='reasoning' i]",
+    "model-thoughts",
+    "[data-test-id*='thought' i]",
+  ];
+  const UI_LINES = /^(copy|edit|retry|share|good response|bad response|show thinking|hide thinking|thinking…?|thought for .*|searched( the web)?.*|sources)$/i;
+  function answerText(el) {
+    let text = el.innerText || "";
+    for (const sel of NOT_ANSWER) {
+      let parts = [];
+      try {
+        parts = Array.from(el.querySelectorAll(sel));
+      } catch (e) {
+        continue;
+      }
+      for (const part of parts) {
+        const t = (part.innerText || "").trim();
+        if (t && t.length < text.length) text = text.replace(t, "");
+      }
+    }
+    const lines = text.split("\n");
+    while (lines.length && (!lines[0].trim() || UI_LINES.test(lines[0].trim()))) lines.shift();
+    while (lines.length && (!lines[lines.length - 1].trim() || UI_LINES.test(lines[lines.length - 1].trim()))) lines.pop();
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
   function lastResponseText() {
     const all = responses();
     if (!all.length) return P.textFallback ? textAfterPrompt() : "";
-    return (all[all.length - 1].innerText || "").trim();
+    return answerText(all[all.length - 1]);
+  }
+  function lastResponseEl() {
+    const all = responses();
+    return all.length ? all[all.length - 1] : null;
   }
 
   function responseCount() {
@@ -452,6 +492,10 @@
       const countBefore = responses().length;
       const turnsBefore = turnCount();
       const textBefore = lastResponseText();
+      const elBefore = lastResponseEl();
+      // A reply is new when there are more replies than before, or the last reply on
+      // the page is a different element (long chats drop old messages from the page).
+      const isFresh = () => responseCount() > countBefore || turnCount() > turnsBefore || (!!lastResponseEl() && lastResponseEl() !== elBefore);
 
       const input = await typePrompt(prompt);
       await clickSend(input, files && files.length ? 60000 : 5000);
@@ -459,11 +503,7 @@
       report("progress", { jobId, status: "sent", text: "", warning: warn() });
 
       const started = await waitFor(
-        () =>
-          responseCount() > countBefore ||
-          turnCount() > turnsBefore ||
-          (lastResponseText() && lastResponseText() !== textBefore) ||
-          isGenerating(),
+        () => isFresh() || (lastResponseText() && lastResponseText() !== textBefore) || isGenerating(),
         files && files.length ? 180000 : 90000,
         500
       );
@@ -475,10 +515,13 @@
       let lastText = "";
       let stableTicks = 0;
       let emptyTicks = 0;
+      let sawGenerating = false;
       const deadline = Date.now() + (slowMedia ? 20 : 15) * 60 * 1000;
       while (Date.now() < deadline) {
         await sleep(1000);
-        const fresh = responseCount() > countBefore || turnCount() > turnsBefore;
+        const generating = isGenerating();
+        if (generating) sawGenerating = true;
+        const fresh = isFresh();
         const t = fresh ? lastResponseText() : "";
         const media = fresh ? mediaIn(lastTurn()) : [];
         const sig = t + "|" + media.map((m) => m.url).join(",");
@@ -491,15 +534,18 @@
           }
           continue;
         }
-        if (!t && !media.length && !isGenerating()) {
+        if (!t && !media.length && !generating) {
           emptyTicks += 1;
           if (emptyTicks >= (slowMedia ? 600 : 180)) break;
           continue;
         }
         emptyTicks = 0;
-        if (isGenerating()) continue;
+        if (generating) continue;
         stableTicks += 1;
-        const need = wantsMedia && !media.length ? (slowMedia ? 300 : 20) : wantsMedia ? 4 : 3;
+        // Once the stop button has come and gone, a few quiet seconds mean it's finished.
+        // Without that signal (it moved, or the site never showed one), wait longer,
+        // since a model may pause while it searches or thinks.
+        const need = wantsMedia && !media.length ? (slowMedia ? 300 : 20) : wantsMedia ? 4 : sawGenerating ? 3 : 12;
         if (stableTicks >= need) break;
       }
 

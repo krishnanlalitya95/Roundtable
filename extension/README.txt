@@ -1,4 +1,4 @@
-Roundtable Bridge 0.5.0 (desktop Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.6.0 (desktop Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -9,13 +9,22 @@ Install
 5. Open https://theroundtable.space (needs https; the site already uses this ID).
 6. Pin the Roundtable icon (puzzle-piece menu > pin) so you can see its badge.
 
-Badge on the icon
-  ON  (green)  a Roundtable page is connected
-  !   (red)    a Roundtable page was blocked; click the icon and press "Allow and reload"
-  OFF (grey)   no Roundtable page is connected
+Toolbar icon
+  Colour mark, "ON" (violet)   a Roundtable page is connected
+  "!" (amber)                  a Roundtable page was blocked; click the icon and press "Allow and reload"
+  Grey mark, no badge          no Roundtable page is connected
 
-Click the icon to see the connection, each AI site (Ready, Sign in needed, Not open),
+Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.6.0
+  Steadier     Answers are no longer cut short when an AI pauses to think or search;
+               thinking text and buttons are left out of the reply. A sleeping or stuck
+               AI tab is reloaded once instead of failing with "couldn't connect".
+  Sign-in      Roundtable asks which AIs are signed in and greys out the ones that aren't.
+  New look     The Block mark in the Iris colours, each AI's own logo in the popup.
+  To update: unzip over the same folder (or Load unpacked again), press the reload icon
+  on Roundtable Bridge in chrome://extensions, then reload your open AI tabs once.
 
 New in 0.5.0
   Connectors   Roundtable's Connectors panel can read which apps each AI site has
