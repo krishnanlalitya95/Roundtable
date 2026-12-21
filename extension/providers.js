@@ -42,6 +42,17 @@ const AIRT_PROVIDERS = {
     tools: { image: ["Create image"], build: ["Canvas"] },
     // Once a tool is on, the composer shows it as a chip with a remove button.
     toolOn: { image: ["button[aria-label='Remove Create image']", "button[aria-label^='Remove'][aria-label*='image' i]"] },
+    // Tool chips that change what kind of answer comes back, and the Roundtable mode each one
+    // belongs to. Before every send, any that don't match the mode are switched off.
+    // Files ChatGPT made show as cards with a Download button (checked Dec 21: PDF, CSV,
+    // Word, Excel, PowerPoint and HTML). Pressing it hands Roundtable the file.
+    fileSteps: [{ each: "button[aria-label='Download file']" }],
+    toolChips: [
+      { sel: "button[aria-label='Remove Create image']", modes: ["image"] },
+      { sel: "button[aria-label^='Remove Canvas']", modes: ["build"] },
+      { sel: "button[aria-label^='Remove Deep research']", modes: [] },
+      { sel: "button[aria-label^='Remove Agent']", modes: [] }
+    ],
     // Connected apps: Settings > Plugins. ChatGPT opens settings as a dialog over the chat.
     connectors: {
       url: "https://chatgpt.com/#settings/Plugins",
@@ -77,6 +88,9 @@ const AIRT_PROVIDERS = {
     fileInput: ["input[data-testid='file-upload']", "input[type='file'][multiple]", "input[type='file']"],
     attachOrder: ["input", "paste", "drop"],
     uploading: ["[data-testid*='file-thumbnail'] [role='progressbar']", "[aria-label*='Uploading' i]", "[data-testid*='uploading' i]"],
+    // Files Claude made: its file cards and artifacts have Download buttons or links.
+    // Built from Claude's usual page; Claude's site couldn't be opened to check it (Dec 21).
+    fileSteps: [{ each: "a[href*='/download-file'], a[href*='/files/'][download], button[aria-label^='Download' i]" }],
     // Claude makes artifacts on its own when asked to build, so no tool switch is needed.
     toolsButton: [],
     tools: {},
@@ -125,6 +139,13 @@ const AIRT_PROVIDERS = {
     toolsButton: ["button[aria-label='Upload & tools']", "toolbox-drawer button", "button[aria-label*='Tools' i]", "button[data-test-id*='toolbox' i]"],
     tools: { image: ["Create image"], video: ["Create video"], gif: ["Create video"], build: ["Canvas"] },
     toolOn: { image: ["button[aria-label='Deselect Images']"], video: ["button[aria-label='Deselect Videos']"], gif: ["button[aria-label='Deselect Videos']"] },
+    toolChips: [
+      { sel: "button[aria-label='Deselect Images']", modes: ["image"] },
+      { sel: "button[aria-label='Deselect Videos']", modes: ["video", "gif"] },
+      { sel: "button[aria-label='Deselect Canvas']", modes: ["build"] },
+      // Any other tool Gemini shows as a chip (Deep Research, Music and the like).
+      { sel: "button[aria-label^='Deselect']", modes: [] }
+    ],
     // "Create video" also lives in the sidebar.
     sideTools: { video: ["Create video"], gif: ["Create video"] },
     // Connected Apps: Customize > Connectors in the sidebar; gemini.google.com/apps lists them all.
@@ -164,6 +185,11 @@ const AIRT_PROVIDERS = {
     busyScope: ["[role='log'][aria-label='Chat messages']", "[role='log']", "main"],
     // A finished message shows its React button.
     done: ["button[aria-label='React']", "button[aria-label='Share']"],
+    // A made video shows as a still picture until the pointer is over it; then the
+    // player loads (checked Dec 21). Its label carries the file name.
+    videoWrap: ["[data-hatch-video-wrapper]", "[data-testid*='presentation-video']"],
+    // Files Muse made are cards; right-clicking one gives Reply, Copy and Download (Dec 21).
+    fileSteps: [{ each: "[data-testid^='hatch-chat-file-card-']", context: true, then: [{ item: "Download" }] }],
     signedOutText: "Log in or create an account",
     modelButton: ["button[aria-label*='model' i][aria-haspopup]"],
     fileInput: ["input[type='file']"],
