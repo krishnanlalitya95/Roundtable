@@ -2870,7 +2870,7 @@ export default function Roundtable(props) {
                                                 aria-disabled="true"
                                                 style={{
                                                     ...pill(false),
-                                                    padding: "5px 12px 5px 8px",
+                                                    padding: extDown ? "5px 8px" : "5px 12px 5px 8px",
                                                     cursor: extDown ? "default" : "pointer",
                                                     font: "inherit",
                                                 }}
@@ -2878,7 +2878,7 @@ export default function Roundtable(props) {
                                                 <span style={{ display: "inline-flex", opacity: 0.35, filter: "grayscale(1)" }}>
                                                     <AiLogo id={p.id} size={20} />
                                                 </span>
-                                                <span style={{ fontSize: 12, color: C.faint }}>{extDown ? "Offline" : "Sign in"}</span>
+                                                {!extDown && <span style={{ fontSize: 12, color: C.faint }}>Sign in</span>}
                                             </button>
                                         )
                                     }
