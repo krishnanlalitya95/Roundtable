@@ -1,15 +1,46 @@
 // Runs inside chatgpt.com, claude.ai, gemini.google.com and muse.ai.
 // It only acts when the extension's own background worker asks it to.
 (() => {
-  if (window.__airtLoaded) return;
-  window.__airtLoaded = true;
+  // A copy left behind by an earlier version of the extension can't talk to it any
+  // more, so only skip loading when the copy already here is still alive.
+  if (window.__airtAlive && window.__airtAlive()) return;
+  window.__airtAlive = () => {
+    try {
+      return !!(chrome.runtime && chrome.runtime.id);
+    } catch (e) {
+      return false;
+    }
+  };
 
   const providerId = airtProviderForHost(location.hostname);
   if (!providerId) return;
   const P = AIRT_PROVIDERS[providerId];
   let busy = false;
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Chrome slows timers in tabs that sit in the background (to about once a
+  // minute after five minutes), which made replies take many minutes or never
+  // come back. So waits are timed by the extension's background worker, whose
+  // answer reaches this tab straight away, with a plain timer as the fallback.
+  const sleep = (ms) =>
+    new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      };
+      try {
+        chrome.runtime.sendMessage({ type: "sleep", ms }, () => {
+          void chrome.runtime.lastError;
+          finish();
+        });
+      } catch (e) {
+        setTimeout(finish, ms);
+        return;
+      }
+      setTimeout(finish, ms + 1500);
+    });
 
   function visible(el) {
     if (!el) return false;

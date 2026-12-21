@@ -239,3 +239,109 @@ export async function appendToRepo(token, fullName, entry, fallbackHeader) {
     }
     throw new Error("Someone else was editing the log at the same time. Try again.")
 }
+
+// ---------- The project's repository: chats, uploads and generated files ----------
+//
+// roundtable-<name>/
+//   README.md          what the repo holds
+//   ROUNDTABLE.md      the shared log every AI is given
+//   chats/             one Markdown file per Roundtable chat: your messages and every AI's answer
+//   uploads/           files you attached in the project
+//   generated/         pictures, GIFs, videos and files the AIs made
+
+export function repoReadme(name, brief) {
+    return (
+        "# " +
+        name.trim() +
+        "\n\n" +
+        (brief && brief.trim() ? brief.trim() + "\n\n" : "") +
+        "A Roundtable project. Roundtable keeps this repository up to date as you work:\n\n" +
+        "- `" +
+        LOG_FILE +
+        "`: the project log. Every AI you use in the project (Claude, ChatGPT, Gemini, Muse) is given it, so each one knows what has been done.\n" +
+        "- `chats/`: one file per chat, with your messages and each AI's answer.\n" +
+        "- `uploads/`: files you attached.\n" +
+        "- `generated/`: pictures, GIFs, videos and other files the AIs made.\n"
+    )
+}
+
+export function dayStamp(at) {
+    const d = new Date(at || Date.now())
+    const p = (n) => String(n).padStart(2, "0")
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate())
+}
+
+export function safeFileName(name) {
+    const clean = (name || "file")
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^\w.\- ]+/g, "")
+        .trim()
+        .replace(/\s+/g, "-")
+        .slice(0, 80)
+    return clean || "file"
+}
+
+export function chatFilePath(title, at) {
+    return "chats/" + dayStamp(at) + "-" + slugify(title).slice(0, 50) + "-" + Math.random().toString(36).slice(2, 6) + ".md"
+}
+
+export function dataUrlToBase64(dataUrl) {
+    const i = (dataUrl || "").indexOf(",")
+    return i >= 0 && /;base64$/.test(dataUrl.slice(0, i)) ? dataUrl.slice(i + 1) : ""
+}
+
+function extFor(media) {
+    const m = (media.data || "").match(/^data:([\w/+.-]+)/)
+    const type = m ? m[1] : ""
+    if (/gif/.test(type) || media.kind === "gif") return ".gif"
+    if (/png/.test(type)) return ".png"
+    if (/jpe?g/.test(type)) return ".jpg"
+    if (/webp/.test(type)) return ".webp"
+    if (/mp4/.test(type) || media.kind === "video") return ".mp4"
+    return ""
+}
+export function generatedPath(provider, media, at, i) {
+    const base = safeFileName((media.name || "").replace(/\.[a-z0-9]+$/i, "")) || provider.toLowerCase() + "-" + (i + 1)
+    const ext = /\.[a-z0-9]{2,4}$/i.test(media.name || "") ? (media.name.match(/\.[a-z0-9]{2,4}$/i) || [""])[0] : extFor(media)
+    return "generated/" + dayStamp(at) + "-" + provider.toLowerCase() + "-" + base + ext
+}
+
+// Creates or replaces one file. content64 is the file's bytes in base64.
+export async function putFile(token, fullName, path, content64, message) {
+    const enc = path.split("/").map(encodeURIComponent).join("/")
+    let sha = ""
+    try {
+        const cur = await gh(token, "/repos/" + fullName + "/contents/" + enc)
+        sha = cur.sha || ""
+    } catch (e) {
+        if (e.status !== 404) throw e
+    }
+    await gh(token, "/repos/" + fullName + "/contents/" + enc, {
+        method: "PUT",
+        body: JSON.stringify({ message: message || "Update " + path, content: content64, ...(sha ? { sha } : {}) }),
+    })
+}
+export function textToBase64(text) {
+    return b64encode(text)
+}
+
+// One chat as Markdown: each message you sent and every AI's answer to it.
+export function chatTranscript({ project, title, startedAt, runs }) {
+    const when = (at) =>
+        new Date(at).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
+    let out = "# " + title + "\n\nProject: " + project + " · Started " + when(startedAt) + "\n"
+    for (const run of runs) {
+        out += "\n---\n\n## You · " + when(run.at) + "\n\n" + (run.body || run.shown) + "\n"
+        if (run.files && run.files.length)
+            out += "\nFiles: " + run.files.map((f) => (f.path ? "[" + f.name + "](../" + f.path + ")" : f.name)).join(", ") + "\n"
+        for (const a of run.answers) {
+            out += "\n### " + a.provider + (a.model && a.model !== "Auto" ? " (" + a.model + ")" : "") + "\n\n"
+            out += (a.text || (a.error ? "_Didn’t finish: " + a.error + "_" : "_No answer yet._")) + "\n"
+            if (a.generated && a.generated.length)
+                out += "\nMade: " + a.generated.map((p) => "[" + p.split("/").pop() + "](../" + p + ")").join(", ") + "\n"
+            if (a.chatUrl) out += "\n[Open this chat on " + a.provider + "](" + a.chatUrl + ")\n"
+        }
+    }
+    return out
+}

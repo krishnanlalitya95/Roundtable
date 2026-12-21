@@ -6,6 +6,15 @@ import {
     LOG_FILE,
     appendEntry,
     appendToRepo,
+    chatFilePath,
+    chatTranscript,
+    dataUrlToBase64,
+    dayStamp,
+    generatedPath,
+    putFile,
+    repoReadme,
+    safeFileName,
+    textToBase64,
     contextFor,
     createRepo,
     formatEntry,
@@ -472,6 +481,7 @@ export default function Roundtable(props) {
     // Projects keep a log (ROUNDTABLE.md) that every AI is given as context.
     const [projects, setProjects] = useState([])
     const [activeProject, setActiveProject] = useState("")
+    const [threadFor, setThreadFor] = useState({}) // project id -> the chat open in it
     const [ghToken, setGhToken] = useState("")
     const [ghLogin, setGhLogin] = useState("")
     const [ghNote, setGhNote] = useState("")
@@ -532,6 +542,7 @@ export default function Roundtable(props) {
             projectsRef.current = s.projects
         }
         if (typeof s.activeProject === "string") setActiveProject(s.activeProject)
+        if (s.threadFor && typeof s.threadFor === "object") setThreadFor(s.threadFor)
         if (typeof s.ghToken === "string") setGhToken(s.ghToken)
         if (typeof s.ghLogin === "string") setGhLogin(s.ghLogin)
         if (s.connectors && typeof s.connectors === "object") setConnectors(s.connectors)
@@ -569,7 +580,7 @@ export default function Roundtable(props) {
                     ? {
                           ...v,
                           status: "error",
-                          error: "Page was closed before this finished.",
+                          error: "Roundtable was closed or reloaded before this answer came back.",
                       }
                     : v
                 if (base.logging) base = { ...base, logging: false, logError: "Page was closed before this was saved to the log." } // Pictures are kept for this visit only, so saved history stays small.
@@ -604,6 +615,7 @@ export default function Roundtable(props) {
             multi,
             projects,
             activeProject,
+            threadFor,
             ghToken,
             ghLogin,
             connectors,
@@ -624,6 +636,7 @@ export default function Roundtable(props) {
         multi,
         projects,
         activeProject,
+        threadFor,
         ghToken,
         ghLogin,
         connectors,
@@ -862,14 +875,16 @@ export default function Roundtable(props) {
                               shown,
                               body: (opts && opts.body) || shown,
                               projectId: (opts && opts.projectId) || "",
+                              threadId: (opts && opts.threadId) || "",
                               at: Date.now(),
                               targets,
                               results,
                               mode: runMode,
-                              files: runFiles.map((f) => ({
+                              files: runFiles.map((f, i) => ({
                                   name: f.name,
                                   type: f.type,
                                   size: f.size,
+                                  path: (opts && opts.paths && opts.paths[i]) || "",
                               })),
                           },
                       ]),
@@ -1086,33 +1101,46 @@ export default function Roundtable(props) {
         if (added.length) setFiles((prev) => prev.concat(added).slice(0, MAX_FILES))
     }
     // ---------- Projects ----------
+    // A project has a shared log (ROUNDTABLE.md) and any number of chats. Each chat
+    // keeps its own conversation on each AI's site; the log is shared by all of them.
     const project = projects.find((p) => p.id === activeProject) || null
     projectsRef.current = projects
-    const visibleRuns = runs.filter((r) => (r.projectId || "") === (project ? project.id : ""))
+    const threadsOf = (p) => (p && Array.isArray(p.threads) ? p.threads : [])
+    const thread = project ? threadsOf(project).find((t) => t.id === threadFor[project.id]) || null : null
+    const visibleRuns = project
+        ? runs.filter((r) => r.projectId === project.id && !!thread && r.threadId === thread.id)
+        : runs.filter((r) => !r.projectId)
     const entryCount = (p) => parseEntries((p && p.log) || "").length
     const setProjectsNow = (fn) => {
-        // Keeps the ref in step at once, so back-to-back log writes see each other.
+        // Keeps the ref in step at once, so back-to-back writes see each other.
         projectsRef.current = fn(projectsRef.current)
         setProjects(projectsRef.current)
+    }
+    const patchThread = (pid, tid, fn) =>
+        setProjectsNow((ps) => ps.map((p) => (p.id !== pid ? p : { ...p, threads: threadsOf(p).map((t) => (t.id === tid ? fn(t) : t)) })))
+    // Repo writes run one at a time, in order.
+    const queue = (job) => {
+        logQueue.current = logQueue.current.then(job).catch(() => {})
+        return logQueue.current
     }
 
     // What each AI is sent. Outside a project, just the message. In a project,
     // each AI gets the project log: all of it when it starts a new chat, or only
-    // the entries added since it last saw the log when it carries on its own
-    // earlier chat on that site.
-    const plan = (body, runMode, targets, hasFiles, proj, fresh) => {
+    // the entries added since it last saw the log when it carries on this chat's
+    // conversation on its site.
+    const plan = (body, runMode, targets, hasFiles, proj, th, fresh) => {
         const base = MODE_PREFIX[runMode] + body
         if (!proj) return { text: base, perTarget: null, seen: {} }
         const count = entryCount(proj)
         const perTarget = {}
         const seen = {}
         targets.forEach((t) => {
-            const chat = (proj.chats || {})[t]
-            const resume = !fresh && runMode === "chat" && !hasFiles && !!(chat && chat.url)
-            const ctx = contextFor(proj.log, resume ? chat.seen || 0 : null)
+            const site = th && th.site ? th.site[t] : null
+            const resume = !fresh && runMode === "chat" && !hasFiles && !!(site && site.url)
+            const ctx = contextFor(proj.log, resume ? site.seen || 0 : null)
             perTarget[t] = {
                 prompt: (ctx ? ctx + "\n\n---\n\n" : "") + base + LOG_ASK,
-                chatUrl: resume ? chat.url : "",
+                chatUrl: resume ? site.url : "",
                 newChat: !resume,
             }
             seen[t] = count
@@ -1120,15 +1148,45 @@ export default function Roundtable(props) {
         // The phone relay sends one text to every AI, so it always carries the whole log.
         return { text: contextFor(proj.log, null) + "\n\n---\n\n" + base + LOG_ASK, perTarget, seen }
     }
+    const newThread = (proj, title) => {
+        const at = Date.now()
+        const th = {
+            id: newId(),
+            title: title.replace(/\s+/g, " ").trim().slice(0, 60) || "New chat",
+            createdAt: at,
+            site: {},
+            file: chatFilePath(title, at),
+        }
+        setProjectsNow((ps) => ps.map((p) => (p.id === proj.id ? { ...p, threads: [th].concat(threadsOf(p)) } : p)))
+        setThreadFor((m) => ({ ...m, [proj.id]: th.id }))
+        return th
+    }
+    const startNewChat = () => {
+        if (project) setThreadFor((m) => ({ ...m, [project.id]: "" }))
+    }
+    // Saves files you attach in a GitHub project to uploads/.
+    const uploadFiles = (proj, list) => {
+        const day = dayStamp()
+        return list.map((f) => {
+            const path = "uploads/" + day + "-" + safeFileName(f.name)
+            const b64 = dataUrlToBase64(f.data)
+            if (b64) queue(() => putFile(ghToken, proj.repo, path, b64, "Upload " + f.name).catch(() => {}))
+            return path
+        })
+    }
     const send = () => {
         if (!canSend) return
         const body = prompt.trim() || "Please look at the attached file" + (files.length > 1 ? "s." : ".")
-        const p = plan(body, mode, activeTargets, files.length > 0, project, freshChat)
+        const th = project ? thread || newThread(project, body) : null
+        const p = plan(body, mode, activeTargets, files.length > 0, project, th, freshChat)
+        const paths = project && project.repo && ghToken && files.length ? uploadFiles(project, files) : []
         startRun(p.text, body, activeTargets, freshChat, {
             mode,
             files,
+            paths,
             body,
             projectId: project ? project.id : "",
+            threadId: th ? th.id : "",
             perTarget: p.perTarget,
             seen: p.seen,
         })
@@ -1136,16 +1194,22 @@ export default function Roundtable(props) {
         setFiles([])
         setFileNote("")
     }
+    const runContext = (run) => {
+        const proj = run.projectId ? projects.find((x) => x.id === run.projectId) : null
+        const th = proj ? threadsOf(proj).find((t) => t.id === run.threadId) || null : null
+        return { proj, th }
+    }
     // Sends the same message to one more AI and shows its answer as a new tab.
     const askAnother = (run, t) => {
-        const proj = run.projectId ? projects.find((x) => x.id === run.projectId) : null
+        const { proj, th } = runContext(run)
         const runMode = run.mode || "chat"
         const body = run.body || run.shown
-        const p = plan(body, runMode, [t], false, proj, freshChat)
+        const p = plan(body, runMode, [t], false, proj, th, freshChat)
         startRun(p.text, run.shown, [t], freshChat, {
             mode: runMode,
             body,
             projectId: run.projectId || "",
+            threadId: run.threadId || "",
             perTarget: p.perTarget,
             seen: p.seen,
             appendTo: run.id,
@@ -1166,17 +1230,49 @@ export default function Roundtable(props) {
             "”\n\n---\n\n" +
             answer +
             "\n\n---\n\nReview it. Point out anything wrong or missing, then give an improved answer."
-        const proj = run.projectId ? projects.find((x) => x.id === run.projectId) : null
-        const p = plan(text, "chat", [to], false, proj, false)
+        const { proj, th } = runContext(run)
+        const p = plan(text, "chat", [to], false, proj, th, false)
         startRun(p.text, "Review " + NAME[from] + "’s answer → " + NAME[to], [to], false, {
             body: text,
             projectId: run.projectId || "",
+            threadId: run.threadId || "",
             perTarget: p.perTarget,
             seen: p.seen,
         })
     }
 
-    // Saves a finished answer to its project's log, one write at a time.
+    // Rewrites chats/<chat>.md in the project's repo from what's on screen.
+    const saveTranscript = (proj, th, latest) => {
+        const list = runsRef.current
+            .filter((r) => r.projectId === proj.id && r.threadId === th.id)
+            .map((r) => (latest && r.id === latest.id ? latest : r))
+        const md = chatTranscript({
+            project: proj.name,
+            title: th.title,
+            startedAt: th.createdAt,
+            runs: list.map((r) => ({
+                at: r.at,
+                body: r.body,
+                shown: r.shown,
+                files: r.files,
+                answers: r.targets.map((t) => {
+                    const x = r.results[t] || {}
+                    return {
+                        provider: NAME[t],
+                        model: x.model,
+                        text: x.text ? splitLogLine(x.text).text : "",
+                        error: x.status === "error" ? x.error : "",
+                        generated: x.generated,
+                        chatUrl: chatLink(x.chatUrl, t),
+                    }
+                }),
+            })),
+        })
+        return putFile(ghToken, proj.repo, th.file, textToBase64(md), "Chat: " + th.title)
+    }
+
+    // After an answer: adds it to the log, saves what it made to generated/, and
+    // updates the chat's file. One write at a time.
     const logAnswer = (run, t, r) => {
         const split = splitLogLine(r.text)
         const outcome =
@@ -1193,40 +1289,48 @@ export default function Roundtable(props) {
             asked: run.body || run.shown,
             outcome,
         })
-        logQueue.current = logQueue.current.then(async () => {
+        queue(async () => {
             const proj = projectsRef.current.find((p) => p.id === run.projectId)
             if (!proj) {
                 updateResult(run.id, t, { logging: false, logError: "This project isn’t in Roundtable any more." })
                 return
             }
+            const th = threadsOf(proj).find((x) => x.id === run.threadId) || null
             try {
                 let text
                 let sha = proj.sha || ""
+                let generated = []
                 if (proj.repo) {
                     if (!ghToken) throw new Error("Add your GitHub token in Settings to save to " + proj.repo + ".")
                     const res = await appendToRepo(ghToken, proj.repo, entry, newLog(proj.name, proj.brief))
                     text = res.text
                     sha = res.sha
+                    for (const [i, m] of (r.media || []).entries()) {
+                        const b64 = dataUrlToBase64(m.data)
+                        if (!b64) continue
+                        const path = generatedPath(NAME[t], m, Date.now(), i)
+                        try {
+                            await putFile(ghToken, proj.repo, path, b64, "Made by " + NAME[t])
+                            generated.push(path)
+                        } catch (e) {}
+                    }
                 } else {
                     text = appendEntry(proj.log || newLog(proj.name, proj.brief), entry)
                 }
                 const url = chatLink(r.chatUrl, t)
-                setProjectsNow((ps) =>
-                    ps.map((p) => {
-                        if (p.id !== proj.id) return p
-                        const prev = (p.chats || {})[t] || {}
+                setProjectsNow((ps) => ps.map((p) => (p.id === proj.id ? { ...p, log: text, sha, updatedAt: Date.now() } : p)))
+                if (th)
+                    patchThread(proj.id, th.id, (x) => {
+                        const prev = (x.site || {})[t] || {}
                         // "seen" is how many log entries this AI had been given, so next time it gets only newer ones.
                         const seen = typeof r.seen === "number" ? r.seen : prev.seen || 0
-                        return {
-                            ...p,
-                            log: text,
-                            sha,
-                            updatedAt: Date.now(),
-                            chats: { ...(p.chats || {}), [t]: { url: url || prev.url || "", seen } },
-                        }
-                    }),
-                )
-                updateResult(run.id, t, { logging: false, logged: true })
+                        return { ...x, site: { ...(x.site || {}), [t]: { url: url || prev.url || "", seen } } }
+                    })
+                updateResult(run.id, t, { logging: false, logged: true, generated })
+                if (proj.repo && th) {
+                    const latest = { ...run, results: { ...run.results, [t]: { ...r, generated } } }
+                    await saveTranscript(proj, th, latest).catch(() => {})
+                }
             } catch (e) {
                 updateResult(run.id, t, { logging: false, logError: e.message || String(e) })
             }
@@ -1285,6 +1389,7 @@ export default function Roundtable(props) {
                 throw new Error("Add a GitHub token in Settings first, or choose “This browser only”.")
             if (newProj.repoMode === "new") {
                 repo = await makeRepo(name)
+                await putFile(ghToken, repo, "README.md", textToBase64(repoReadme(name, newProj.brief)), "Start the Roundtable project")
                 sha = await writeLog(ghToken, repo, log, "", "Start the Roundtable project log")
             } else if (newProj.repoMode === "existing") {
                 repo = parseRepo(newProj.existing)
@@ -1295,7 +1400,7 @@ export default function Roundtable(props) {
                     sha = cur.sha
                 } else sha = await writeLog(ghToken, repo, log, "", "Start the Roundtable project log")
             }
-            const proj = { id: newId(), name, brief: newProj.brief.trim(), repo, log, sha, chats: {}, createdAt: Date.now() }
+            const proj = { id: newId(), name, brief: newProj.brief.trim(), repo, log, sha, threads: [], createdAt: Date.now() }
             setProjectsNow((ps) => [proj].concat(ps))
             setActiveProject(proj.id)
             setNewProj({ name: "", brief: "", repoMode: newProj.repoMode, existing: "" })
@@ -1321,6 +1426,7 @@ export default function Roundtable(props) {
         setProjNote("")
         try {
             const repo = await makeRepo(proj.name)
+            await putFile(ghToken, repo, "README.md", textToBase64(repoReadme(proj.name, proj.brief)), "Start the Roundtable project")
             const sha = await writeLog(ghToken, repo, proj.log || newLog(proj.name, proj.brief), "", "Start the Roundtable project log")
             setProjectsNow((ps) => ps.map((p) => (p.id === proj.id ? { ...p, repo, sha } : p)))
         } catch (e) {
@@ -1449,38 +1555,12 @@ export default function Roundtable(props) {
         return (
             <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
                 <div
-                    style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        padding: "10px 14px",
-                        borderBottom: "1px solid " + C.border,
-                        gap: 8,
-                    }}
-                >
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                        {dot(TINT[t])}
-                        <span style={{ fontWeight: 600 }}>{NAME[t]}</span>
-                        <span style={{ color: C.faint, fontSize: 12 }}>{r.model}</span>
-                    </div>
-                    <span
-                        style={{
-                            fontSize: 12,
-                            color: r.status === "error" ? "#F87171" : C.muted,
-                            animation: isBusy(r.status) ? "airtPulse 1.4s ease-in-out infinite" : "none",
-                            whiteSpace: "nowrap",
-                        }}
-                    >
-                        {STATUS_LABEL[r.status]}
-                    </span>
-                </div>
-                <div
                     className="airt-scroll"
                     style={{
-                        padding: "12px 14px",
+                        padding: "14px 16px 10px",
                         whiteSpace: "pre-wrap",
                         lineHeight: 1.6,
-                        maxHeight: 520,
+                        maxHeight: 560,
                         overflowY: "auto",
                         overflowWrap: "anywhere",
                         color: text ? C.text : C.faint,
@@ -1489,46 +1569,54 @@ export default function Roundtable(props) {
                     {text || (r.status === "error" ? r.error : "…")}
                 </div>
                 {r.media && r.media.length > 0 && <MediaList media={r.media} chatUrl={link} />}
-                {r.warning && <div style={{ padding: "0 14px 10px", fontSize: 12, color: "#FBBF24" }}>{r.warning}</div>}
-                {run.projectId && r.status === "done" && (
-                    <div
-                        style={{
-                            padding: "0 14px 10px",
-                            fontSize: 12,
-                            color: r.logError ? "#FBBF24" : C.faint,
-                            display: "flex",
-                            gap: 8,
-                            flexWrap: "wrap",
-                            alignItems: "center",
-                        }}
-                    >
-                        {r.logError ? (
-                            <>
-                                <span>{"Not saved to the log: " + r.logError}</span>
-                                <button
-                                    className="airt-btn"
-                                    style={smallBtn}
-                                    onClick={() => updateResult(run.id, t, { logError: undefined })}
-                                >
-                                    Try again
-                                </button>
-                            </>
-                        ) : r.logged ? (
-                            "Saved to the project log" + (logLine ? ": " + logLine : "")
-                        ) : (
-                            "Saving to the project log…"
-                        )}
-                    </div>
+                {r.warning && <div style={{ padding: "0 16px 8px", fontSize: 12, color: "#FBBF24" }}>{r.warning}</div>}
+                <div
+                    style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                        padding: "8px 16px 12px",
+                        fontSize: 12,
+                        color: C.muted,
+                    }}
+                >
+                    {dot(TINT[t], 7)}
+                    <span>
+                        <span style={{ color: C.text, fontWeight: 600 }}>{NAME[t]}</span>
+                        {"’s response"}
+                        {r.model && r.model !== "Auto" ? " · " + r.model : " · Auto"}
+                    </span>
+                    {r.status !== "done" && (
+                        <span
+                            style={{
+                                color: r.status === "error" ? "#F87171" : C.muted,
+                                animation: isBusy(r.status) ? "airtPulse 1.4s ease-in-out infinite" : "none",
+                            }}
+                        >
+                            {"· " + STATUS_LABEL[r.status]}
+                        </span>
+                    )}
+                    {run.projectId && r.status === "done" && (
+                        <span style={{ color: r.logError ? "#FBBF24" : C.faint }}>
+                            {r.logError
+                                ? "· Not saved to the log: " + r.logError
+                                : r.logged
+                                  ? "· Saved to the project log"
+                                  : "· Saving to the project log…"}
+                        </span>
+                    )}
+                    {run.projectId && r.logError && (
+                        <button className="airt-btn" style={smallBtn} onClick={() => updateResult(run.id, t, { logError: undefined })}>
+                            Try again
+                        </button>
+                    )}
+                </div>
+                {logLine && r.logged && (
+                    <div style={{ padding: "0 16px 12px", fontSize: 12, color: C.faint, lineHeight: 1.5 }}>{"Log: " + logLine}</div>
                 )}
-                {r.status === "error" && link && (
-                    <div style={{ padding: "0 14px 10px" }}>
-                        <a href={link} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, color: C.muted }}>
-                            {"Open the chat on " + NAME[t]}
-                        </a>
-                    </div>
-                )}
-                {r.status === "done" && (!!text || (!!r.media && r.media.length > 0) || !!link) && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "10px 14px", borderTop: "1px solid " + C.border }}>
+                {(r.status === "done" || r.status === "error") && (!!text || (!!r.media && r.media.length > 0) || !!link) && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "10px 16px", borderTop: "1px solid " + C.border }}>
                         {link && (
                             <a
                                 className="airt-btn"
@@ -1537,10 +1625,10 @@ export default function Roundtable(props) {
                                 target="_blank"
                                 rel="noopener noreferrer"
                             >
-                                Open chat
+                                {"Open on " + NAME[t]}
                             </a>
                         )}
-                        {text && (
+                        {text && r.status === "done" && (
                             <button
                                 className="airt-btn"
                                 style={smallBtn}
@@ -1550,6 +1638,7 @@ export default function Roundtable(props) {
                             </button>
                         )}
                         {!!text &&
+                            r.status === "done" &&
                             PROVIDERS.filter((p) => p.id !== t).map((p) => (
                                 <button
                                     key={p.id}
@@ -1680,48 +1769,97 @@ export default function Roundtable(props) {
         )
     }
 
+    // The open project: its chats, a New chat button and links to its log and repo.
     const renderProjectBar = () => {
         const n = entryCount(project)
+        const chats = threadsOf(project)
         return (
             <div
                 style={{
                     display: "flex",
-                    alignItems: "center",
+                    flexDirection: "column",
                     gap: 10,
-                    flexWrap: "wrap",
-                    padding: "10px 14px",
+                    padding: "12px 14px",
                     border: "1px solid " + C.border,
                     borderRadius: 14,
                     background: C.surface,
                 }}
             >
-                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1 }}>
-                    <span style={{ fontWeight: 650 }}>{project.name}</span>
-                    <span style={{ color: C.faint, fontSize: 12 }}>
-                        {(project.repo ? project.repo : "Saved in this browser only") +
-                            " · " +
-                            n +
-                            (n === 1 ? " log entry" : " log entries")}
-                    </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1 }}>
+                        <span style={{ fontWeight: 650 }}>{project.name}</span>
+                        <span style={{ color: C.faint, fontSize: 12 }}>
+                            {(project.repo ? project.repo : "Saved in this browser only") +
+                                " · " +
+                                chats.length +
+                                (chats.length === 1 ? " chat · " : " chats · ") +
+                                n +
+                                (n === 1 ? " log entry" : " log entries")}
+                        </span>
+                    </div>
+                    <button className="airt-btn" style={smallBtn} onClick={() => setSheet("log")}>
+                        View log
+                    </button>
+                    {project.repo && (
+                        <a
+                            className="airt-btn"
+                            style={{ ...smallBtn, textDecoration: "none" }}
+                            href={"https://github.com/" + project.repo}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Chats, uploads, generated files and the log"
+                        >
+                            Open repo
+                        </a>
+                    )}
                 </div>
-                <button className="airt-btn" style={smallBtn} onClick={() => setSheet("log")}>
-                    View log
-                </button>
-                {project.repo && (
-                    <a
+                <div className="airt-scroll" style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 2 }}>
+                    <button
                         className="airt-btn"
-                        style={{ ...smallBtn, textDecoration: "none" }}
-                        href={"https://github.com/" + project.repo + "/blob/HEAD/" + LOG_FILE}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                        onClick={startNewChat}
+                        style={{
+                            ...smallBtn,
+                            flexShrink: 0,
+                            color: !thread ? C.text : C.muted,
+                            borderColor: !thread ? C.borderStrong : C.border,
+                            background: !thread ? C.raised : "transparent",
+                        }}
                     >
-                        Open on GitHub
-                    </a>
-                )}
-                {visibleRuns.length === 0 && (
-                    <div style={{ ...helpText, flexBasis: "100%" }}>
-                        Ask anything. Each answer is saved to this project’s log, and whichever AI you use next is given the log, so it
-                        knows what’s been done.
+                        + New chat
+                    </button>
+                    {chats.map((c) => {
+                        const on = thread && thread.id === c.id
+                        return (
+                            <button
+                                key={c.id}
+                                className="airt-btn"
+                                onClick={() => setThreadFor((m) => ({ ...m, [project.id]: c.id }))}
+                                title={c.title}
+                                style={{
+                                    ...smallBtn,
+                                    flexShrink: 0,
+                                    maxWidth: 220,
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                    color: on ? C.text : C.muted,
+                                    borderColor: on ? C.borderStrong : C.border,
+                                    background: on ? C.raised : "transparent",
+                                }}
+                            >
+                                {c.title}
+                            </button>
+                        )
+                    })}
+                </div>
+                {!thread && (
+                    <div style={helpText}>
+                        {"New chat in “" +
+                            project.name +
+                            "”. Whichever AI you ask is given the project log, so it knows what’s been done. " +
+                            (project.repo
+                                ? "The chat, your uploads and anything the AIs make are saved to the repo."
+                                : "Add a GitHub token in Settings and move the project to GitHub to keep chats and files in a repo.")}
                     </div>
                 )}
             </div>

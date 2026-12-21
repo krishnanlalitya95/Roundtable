@@ -61,6 +61,11 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
   return tab.id;
 }
 
+// Keeps Chrome from unloading an AI tab that's waiting in the background.
+function keepTab(tabId) {
+  chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+}
+
 function stripUrl(u) {
   try {
     const x = new URL(u);
@@ -128,6 +133,7 @@ async function runTarget(port, jobId, prompt, target, files) {
     send(port, { type: "progress", jobId, provider, status: "opening", text: "" });
     // A new chat for files and generation modes, so tool and attachment state starts clean.
     const tabId = await ensureTab(provider, { ...target, newChat: target.newChat || mode !== "chat" || files.length > 0 });
+    keepTab(tabId);
     await ensureContentScript(tabId);
     await chrome.tabs.sendMessage(tabId, { type: "run", jobId, prompt, model: target.model || "Auto", mode, files });
   } catch (e) {
@@ -272,12 +278,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     handlePopup(msg).then(sendResponse, (e) => sendResponse({ error: e.message || String(e) }));
     return true;
   }
+  // Waits for the AI tabs (see sleep() in content.js): timers here aren't slowed down.
+  if (msg.type === "sleep") {
+    setTimeout(() => sendResponse(true), Math.min(Math.max(Number(msg.ms) || 0, 0), 5000));
+    return true;
+  }
   if (msg.type === "fetchMedia") {
     fetchMedia(msg.url).then(sendResponse, (e) => sendResponse({ error: e.message || String(e) }));
     return true;
   }
   const port = jobs.get(msg.jobId);
   if (port) send(port, msg);
+  // If Chrome restarted this worker mid-answer, the job list is gone: tell every
+  // open Roundtable page, and the one that asked will pick it up.
+  else if (msg.jobId) for (const p of pages.keys()) send(p, msg);
 });
 
 // ---------- Status for the popup and the toolbar badge ----------

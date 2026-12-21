@@ -11,13 +11,15 @@ Live at https://theroundtable.space
 
 ## How it works
 
-- **One AI at a time.** Pick an AI and send. Turn on **Compare** to ask several at once; their answers show as tabs.
+- **One AI at a time.** Pick an AI and send. Turn on **Compare** to ask several at once; their answers show in one reply, with a tab for each AI and the AI's name under its answer.
   Under any answer, **+ Ask another AI** sends the same message to one more AI and adds its answer as a new tab.
-- **Projects.** A project keeps a log, `ROUNDTABLE.md`, of what was asked and what came of it. Every AI you use in the
+- **Projects.** Make a project, then start as many chats in it as you like (**+ New chat**). A project keeps a log, `ROUNDTABLE.md`, of what was asked and what came of it. Every AI you use in the
   project is given the log, so each one knows what has been done: the whole log when it starts a new chat, and only the
   new entries when it carries on its own earlier chat on its site. Each AI ends its answer with a one-line "Log:" summary,
   which Roundtable saves as the entry.
-  - A new project gets its own private GitHub repo, `roundtable-<name>`, under your account, with `ROUNDTABLE.md` in it.
+  - A new project gets its own private GitHub repo, `roundtable-<name>`, under your account: `ROUNDTABLE.md` (the log),
+    `chats/` (one file per chat with your messages and every AI's answer), `uploads/` (files you attached) and
+    `generated/` (pictures, GIFs and videos the AIs made).
     You can also point a project at a repo you already have, or keep it in this browser only and move it to GitHub later.
   - This needs a GitHub token in Settings (a classic token with the `repo` scope, or a fine-grained token for all
     repositories with Administration and Contents set to read and write). It stays in the browser's local storage.
