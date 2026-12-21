@@ -1,4 +1,4 @@
-Roundtable Bridge 0.9.0 (desktop Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.10.0 (desktop Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -17,6 +17,18 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.10.0
+  Files        Files the AIs make come back into Roundtable as files: ChatGPT's PDF, CSV,
+               Word, Excel, PowerPoint and HTML cards, and Muse's file cards and videos.
+               Roundtable presses the site's own Download and catches the file, so nothing
+               lands in your Downloads folder. Gemini shows code instead of files, so when
+               you ask for files its code blocks come back as files (rt-test.csv and so on).
+               Claude's file cards are read the same way (not yet tried on Claude's site).
+  Muse video   Muse shows a made video as a still until it's pointed at; Roundtable wakes it
+               and brings the video across.
+  Tools        Before every send, a tool left on from the last request (Gemini's Create image,
+               say) is switched off unless this request's mode needs it.
 
 New in 0.9.0
   Pictures     Image mode switches on each site's own tool, as the sites show it today:

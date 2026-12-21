@@ -300,6 +300,31 @@
 
   const toolIsOn = (mode) => !!first((P.toolOn && P.toolOn[mode]) || []);
 
+  // Tool chips showing in the composer right now, each with the modes it belongs to.
+  function toolChipsOn() {
+    const out = [];
+    for (const c of P.toolChips || []) {
+      let els = [];
+      try {
+        els = Array.from(document.querySelectorAll(c.sel)).filter(visible);
+      } catch (e) {}
+      els.forEach((el) => !out.some((o) => o.el === el) && out.push({ el, modes: c.modes || [] }));
+    }
+    return out;
+  }
+
+  // Before each send: switch off every tool left on that doesn't fit this mode (an image
+  // tool left on from the last request would turn a PDF request into a picture).
+  async function clearOtherTools(mode) {
+    for (let round = 0; round < 4; round++) {
+      const wrong = toolChipsOn().filter((c) => !c.modes.includes(mode));
+      if (!wrong.length) return true;
+      wrong[0].el.click();
+      await sleep(500);
+    }
+    return !toolChipsOn().some((c) => !c.modes.includes(mode));
+  }
+
   async function selectTool(mode) {
     const labels = (P.tools && P.tools[mode]) || [];
     // No button for this on the site (Muse): the request is made in words, which works.
@@ -529,11 +554,30 @@
       .filter((m) => !seen.has(m.url) && seen.add(m.url));
   }
 
+  // A file name in a label such as "Open animated video kitten-dancing.mp4".
+  const nameIn = (label) => ((label || "").match(/[\w .()\-]+\.[A-Za-z0-9]{2,5}\b/) || [""])[0].trim();
+
   function mediaIn(turn) {
     if (!turn) return [];
     const found = [];
     const seen = new Set();
+    // Videos that show as a still picture until they're pointed at (Muse).
+    const wraps = [];
+    for (const sel of P.videoWrap || []) {
+      try {
+        turn.querySelectorAll(sel).forEach((w) => !wraps.some((x) => x.contains(w) || w.contains(x)) && wraps.push(w));
+      } catch (e) {}
+    }
+    wraps.forEach((w) => {
+      const v = w.querySelector("video");
+      const src = v ? v.currentSrc || v.src : "";
+      const key = src || "wrap:" + wraps.indexOf(w);
+      if (seen.has(key)) return;
+      seen.add(key);
+      found.push({ kind: "video", url: src, alt: nameIn(w.getAttribute("aria-label")) || "video.mp4", wrap: w });
+    });
     turn.querySelectorAll("img").forEach((img) => {
+      if (wraps.some((w) => w.contains(img))) return; // a video's still, not a picture
       const src = img.currentSrc || img.src;
       if (!src || seen.has(src) || src.startsWith("data:image/svg")) return;
       const w = img.naturalWidth || img.width || 0;
@@ -543,6 +587,7 @@
       found.push({ kind: /\.gif(\?|$)/i.test(src) ? "gif" : "image", url: src, alt: img.alt || "", img });
     });
     turn.querySelectorAll("video").forEach((v) => {
+      if (wraps.some((w) => w.contains(v))) return;
       const src = v.currentSrc || v.src || (v.querySelector("source") || {}).src || "";
       if (seen.has(src)) return;
       seen.add(src);
@@ -560,6 +605,140 @@
     return found;
   }
 
+  // Points at a video's still picture so the site loads the player, then reads its address.
+  async function wakeVideo(wrap) {
+    try {
+      wrap.scrollIntoView({ block: "center" });
+    } catch (e) {}
+    for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter"]) {
+      const Ev = t.startsWith("pointer") && typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent;
+      wrap.dispatchEvent(new Ev(t, { bubbles: t.endsWith("over"), pointerType: "mouse" }));
+    }
+    const v = await waitFor(() => {
+      const el = wrap.querySelector("video");
+      return el && (el.currentSrc || el.src) ? el : null;
+    }, 8000, 250);
+    for (const t of ["pointerout", "pointerleave", "mouseout", "mouseleave"]) wrap.dispatchEvent(new MouseEvent(t, { bubbles: t.endsWith("out") }));
+    return v ? v.currentSrc || v.src : "";
+  }
+
+  // ---------- Files the AI made ----------
+
+  const EXT_FOR_LANG = { python: "py", py: "py", javascript: "js", js: "js", typescript: "ts", ts: "ts", html: "html", css: "css", json: "json", csv: "csv", markdown: "md", md: "md", bash: "sh", shell: "sh", sh: "sh", sql: "sql", xml: "xml", yaml: "yml", yml: "yml", java: "java", c: "c", cpp: "cpp", go: "go", rust: "rs", ruby: "rb", php: "php", swift: "swift", kotlin: "kt", text: "txt", plaintext: "txt", svg: "svg", jsx: "jsx", tsx: "tsx" };
+  const MIME_FOR_EXT = { py: "text/x-python", js: "text/javascript", ts: "text/plain", html: "text/html", css: "text/css", json: "application/json", csv: "text/csv", md: "text/markdown", sh: "text/x-sh", sql: "text/plain", xml: "text/xml", yml: "text/yaml", svg: "image/svg+xml", txt: "text/plain" };
+
+  // Presses each file's own Download control; the page's download is caught (see
+  // catchDownloads in background.js) and comes back here instead of to the Downloads folder.
+  async function collectFiles(parts) {
+    const steps = P.fileSteps || [];
+    if (!steps.length || !parts.length) return [];
+    const got = [];
+    const onMsg = (ev) => {
+      // Only this page's own window posts these (the catcher runs in it).
+      if ((ev.source && ev.source !== window) || !ev.data || !ev.data.__roundtableFile) return;
+      got.push(ev.data);
+    };
+    window.addEventListener("message", onMsg);
+    const armed = await new Promise((ok) => {
+      try {
+        chrome.runtime.sendMessage({ type: "catchDownloads", on: true }, (r) => {
+          void chrome.runtime.lastError;
+          ok(!!r);
+        });
+      } catch (e) {
+        ok(false);
+      }
+    });
+    try {
+      if (!armed) return [];
+      for (const step of steps) {
+        const targets = [];
+        for (const part of parts) {
+          try {
+            part.querySelectorAll(step.each).forEach((el) => visible(el) && !targets.includes(el) && targets.push(el));
+          } catch (e) {}
+        }
+        for (const el of targets.slice(0, 8)) {
+          const before = got.length;
+          if (el.tagName === "A" && /^https:/.test(el.href) && !el.hasAttribute("download")) {
+            const data = await grab(el.href, MAX_VIDEO_BYTES);
+            if (data) got.push({ name: nameIn(el.innerText || el.getAttribute("aria-label")) || "", data });
+            continue;
+          }
+          if (step.context) {
+            try {
+              el.scrollIntoView({ block: "center" });
+            } catch (e) {}
+            await sleep(250);
+            const r = el.getBoundingClientRect();
+            el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: (r.x || r.left || 0) + 10, clientY: (r.y || r.top || 0) + 10, button: 2 }));
+            await sleep(600);
+          } else {
+            el.click();
+            await sleep(900);
+          }
+          for (const t of step.then || []) {
+            if (t.click) {
+              const all = Array.from(document.querySelectorAll(t.click)).filter(visible);
+              const b = t.last ? all[all.length - 1] : all[0];
+              if (b) b.click();
+              await sleep(700);
+            } else if (t.item) {
+              const want = t.item.toLowerCase();
+              const m = openMenuItems().find((x) => (x.innerText || "").trim().toLowerCase() === want);
+              if (m) m.click();
+              await sleep(300);
+            }
+          }
+          await waitFor(() => got.length > before, 8000, 200);
+          if (step.context) pressEscape();
+          if (step.close) {
+            const c = Array.from(document.querySelectorAll(step.close)).filter(visible).pop();
+            if (c) c.click();
+            else pressEscape();
+            await sleep(400);
+          }
+        }
+      }
+    } finally {
+      try {
+        chrome.runtime.sendMessage({ type: "catchDownloads", on: false }, () => void chrome.runtime.lastError);
+      } catch (e) {}
+      window.removeEventListener("message", onMsg);
+    }
+    return got
+      .filter((f) => typeof f.data === "string" && /^data:[\w.+-]+\/[\w.+-]*[;,]/.test(f.data))
+      .map((f) => ({ kind: "file", name: f.name || "file", data: f.data }));
+  }
+
+  // When files were asked for and the site can only show code (Gemini, Muse code blocks),
+  // each code block comes to Roundtable as a file too, named after a file the request named.
+  function codeFiles(parts, prompt) {
+    const asked = (prompt || "").match(/[\w-]+\.(?:py|js|ts|html|css|json|csv|md|sh|sql|xml|yml|yaml|txt|svg|jsx|tsx)\b/gi) || [];
+    if (!asked.length && !/\b(file|download)s?\b/i.test(prompt || "")) return [];
+    const out = [];
+    const used = new Set();
+    parts.forEach((part) =>
+      part.querySelectorAll("pre, code-block").forEach((block) => {
+        if (block.closest("code-block") && block.tagName === "PRE") return; // counted with its code-block
+        const code = block.querySelector("code") || block;
+        const text = (code.innerText || code.textContent || "").replace(/\n$/, "");
+        if (!text.trim()) return;
+        const langAttr = ((code.className || "").match(/language-([\w+-]+)/) || [])[1] || "";
+        const head = ((block.innerText || "").split("\n")[0] || "").trim().toLowerCase();
+        const lang = (langAttr || (EXT_FOR_LANG[head] ? head : "")).toLowerCase();
+        const ext = EXT_FOR_LANG[lang] || "txt";
+        const named = asked.find((n) => !used.has(n) && n.toLowerCase().endsWith("." + ext));
+        const name = named || "snippet-" + (out.length + 1) + "." + ext;
+        if (named) used.add(named);
+        const body = named || lang ? text.replace(new RegExp("^" + head + "\\n"), "") : text;
+        const b64 = btoa(unescape(encodeURIComponent(body)));
+        out.push({ kind: "file", name, data: "data:" + (MIME_FOR_EXT[ext] || "text/plain") + ";base64," + b64 });
+      }),
+    );
+    return out.slice(0, 8);
+  }
+
   async function packMedia(list) {
     const out = [];
     let images = 0;
@@ -575,6 +754,8 @@
       }
       // Videos come across too, so they play in Roundtable, up to a size a message can carry.
       if (m.kind === "video" && videos < 2) {
+        if (!m.url && m.wrap) m.url = await wakeVideo(m.wrap);
+        if (!item.url && /^https:\/\//.test(m.url || "")) item.url = m.url;
         const data = await grab(m.url, MAX_VIDEO_BYTES);
         if (data) {
           item.data = data;
@@ -610,10 +791,15 @@
         const w = await selectModel(model);
         if (w) warnings.push(w);
       }
+      // Match the site's tools to this request's mode, every time.
+      const cleared = await clearOtherTools(mode || "chat");
+      if (!cleared) throw new Error(`${P.name} still has another tool switched on, so nothing was sent. Switch it off on ${P.host} and send again.`);
       if (mode && mode !== "chat") {
         const w = await selectTool(mode);
         if (w) warnings.push(w);
         await waitFor(() => first(P.input), 10000);
+        if (P.toolOn && P.toolOn[mode] && !toolIsOn(mode))
+          warnings.push(`Couldn’t switch on ${P.name}’s ${MODE_WORD[mode] || mode} tool, so the request was made in words.`);
       }
       if (Array.isArray(files) && files.length) {
         report("progress", { jobId, status: "attaching", text: "", warning: warn() });
@@ -686,6 +872,12 @@
       const raw = replyMedia();
       if (wantsMedia && !raw.length) warnings.push(`No ${MODE_WORD[mode] || "file"} came back yet. Open the chat on ${P.name} to check.`);
       const media = raw.length ? await packMedia(raw) : [];
+      // Files the AI made (PDF, Word, sheets, code files…), fetched the way the site saves them.
+      const parts = replyParts().length ? replyParts() : [lastTurn()].filter(Boolean);
+      const madeFiles = await collectFiles(parts);
+      const fromCode = madeFiles.length ? [] : codeFiles(parts, prompt);
+      const seenNames = new Set(media.map((m) => m.name));
+      for (const f of madeFiles.concat(fromCode)) if (!seenNames.has(f.name)) media.push(f);
       report("done", { jobId, text: lastText, warning: warn(), media, chatUrl: location.href });
     } catch (e) {
       report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
