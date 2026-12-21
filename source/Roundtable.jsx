@@ -1730,7 +1730,7 @@ export default function Roundtable(props) {
                         {!!text && r.status === "done" && (
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: "auto" }}>
                                 <span style={{ fontSize: 12, color: C.faint, marginRight: 4 }}>Review with</span>
-                                {PROVIDERS.filter((p) => p.id !== t).map((p) => (
+                                {PROVIDERS.filter((p) => p.id !== t && !offline(p.id)).map((p) => (
                                     <button
                                         key={p.id}
                                         className="airt-btn airt-icon"
@@ -1753,7 +1753,7 @@ export default function Roundtable(props) {
     // A message and its answers. Several answers show as tabs, one per AI.
     const renderRun = (run) => {
         const active = run.targets.indexOf(tabFor[run.id]) >= 0 ? tabFor[run.id] : run.targets[0]
-        const others = PROVIDERS.filter((p) => run.targets.indexOf(p.id) < 0 && !!allowedModels(run.mode || "chat", p.id))
+        const others = PROVIDERS.filter((p) => run.targets.indexOf(p.id) < 0 && !!allowedModels(run.mode || "chat", p.id) && !offline(p.id))
         const canAsk = !(run.files && run.files.length) && others.length > 0
         const many = run.targets.length > 1
         const label = [
@@ -2574,7 +2574,7 @@ export default function Roundtable(props) {
                     ".airt-row:hover{background:#1C1A2A !important}.airt-row:hover .airt-x{opacity:1 !important}" +
                     ".airt-btn:focus-visible,.airt-row:focus-visible,button:focus-visible{outline:2px solid #9F90FF;outline-offset:2px}" +
                     ".airt-scroll::-webkit-scrollbar{width:10px}.airt-scroll::-webkit-scrollbar-thumb{background:#26233A;border-radius:10px;border:3px solid #0C0B14}" +
-                    ".airt-select{appearance:none;-webkit-appearance:none;background:#0C0B14;color:#F4F2FF;border:1px solid #26233A;border-radius:999px;padding:4px 22px 4px 10px;font:inherit;font-size:12px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,#A6A1C2 50%),linear-gradient(135deg,#A6A1C2 50%,transparent 50%);background-position:calc(100% - 11px) 50%,calc(100% - 7px) 50%;background-size:4px 4px;background-repeat:no-repeat}" +
+                    ".airt-select{appearance:none;-webkit-appearance:none;background-color:rgba(255,255,255,.05);color:#F4F2FF;border:1px solid transparent;border-radius:999px;padding:4px 22px 4px 10px;font:inherit;font-size:12px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,#A6A1C2 50%),linear-gradient(135deg,#A6A1C2 50%,transparent 50%);background-position:calc(100% - 11px) 50%,calc(100% - 7px) 50%;background-size:4px 4px;background-repeat:no-repeat}.airt-select option{background:#14131F;color:#F4F2FF}" +
                     ".airt-select:disabled{opacity:.4;cursor:default}" +
                     ".airt-input:focus{outline:none;border-color:#6E55F5 !important}" +
                     ".airt-btn:hover{border-color:#3A3558 !important;color:#F4F2FF !important}"}
