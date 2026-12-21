@@ -90,7 +90,7 @@ async function refreshAiTabs() {
     const tabs = await chrome.tabs.query({ url: `https://${AIRT_PROVIDERS[id].host}/*` }).catch(() => []);
     for (const t of tabs) {
       if (t.discarded || t.status === "unloaded") continue;
-      chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["providers.js", "content.js"] }).catch(() => {});
+      chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["inject.js"] }).catch(() => {});
     }
   }
 }
@@ -113,7 +113,7 @@ async function pingTab(tabId) {
       if (i === 1) {
         // Tab was open before the extension was installed or updated: inject now.
         await chrome.scripting
-          .executeScript({ target: { tabId }, files: ["providers.js", "content.js"] })
+          .executeScript({ target: { tabId }, files: ["inject.js"] })
           .catch(() => {});
       }
     }
@@ -207,7 +207,9 @@ async function pageJob(providerId, target, message, what) {
     await sleep(2500);
     await ensureContentScript(tab.id);
     const res = await Promise.race([
-      chrome.tabs.sendMessage(tab.id, message),
+      chrome.tabs.sendMessage(tab.id, message).catch((e) => {
+        throw e;
+      }),
       new Promise((_, rej) => setTimeout(() => rej(new Error(p.name + " took too long to answer.")), 60000)),
     ]);
     if (!res || !res.ok) throw new Error((res && res.error) || "Couldn’t read " + what + " on " + p.name + ".");
@@ -264,7 +266,7 @@ async function fetchMedia(url) {
   const res = await fetch(url, { credentials: "include" });
   if (!res.ok) return { error: "HTTP " + res.status };
   const blob = await res.blob();
-  if (blob.size > 12 * 1024 * 1024) return { error: "Too large." };
+  if (blob.size > (/^video\//.test(blob.type) ? 40 : 12) * 1024 * 1024) return { error: "Too large." };
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
@@ -398,13 +400,13 @@ async function siteStatus(id) {
   const awake = tabs.filter((t) => !t.discarded && t.status !== "unloaded");
   if (!awake.length) return { id, name: p.name, home: p.home, tabId: tabs[0].id, state: "asleep" };
   const ask = (t) =>
-    Promise.race([chrome.tabs.sendMessage(t.id, { type: "ping" }), new Promise((r) => setTimeout(() => r(null), 2500))]).catch(() => null);
+    Promise.race([chrome.tabs.sendMessage(t.id, { type: "ping" }).catch(() => null), new Promise((r) => setTimeout(() => r(null), 2500))]);
   for (const t of awake) {
     keepTab(t.id);
     let res = await ask(t);
     if (!res) {
       // No helper script answering (the tab was open before an update): put it in and ask again.
-      await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["providers.js", "content.js"] }).catch(() => {});
+      await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["inject.js"] }).catch(() => {});
       res = await ask(t);
     }
     if (res && res.ok) return { id, name: p.name, home: p.home, tabId: t.id, state: res.signedIn ? "ready" : "signin" };

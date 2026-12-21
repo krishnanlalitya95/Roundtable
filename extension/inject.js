@@ -1,0 +1,1187 @@
+// Built by make-inject.sh from providers.js and content.js. Don't edit by hand.
+(() => {
+// Page selectors for each AI site.
+// These sites change their markup often. If sending, attaching files, picking a
+// tool or reading past chats stops working on one site, the fix is usually here:
+// update the selector lists (first match wins) and reload the extension.
+const AIRT_PROVIDERS = {
+  chatgpt: {
+    name: "ChatGPT",
+    host: "chatgpt.com",
+    home: "https://chatgpt.com/",
+    input: ["#prompt-textarea", "div.ProseMirror[contenteditable='true']", "form textarea", "[contenteditable='true']"],
+    send: ["button[data-testid='send-button']", "#composer-submit-button", "button[aria-label*='Send' i]"],
+    stop: ["button[data-testid='stop-button']", "button[aria-label*='Stop' i]"],
+    // Dec 21 page: the reply is [data-response-body]; older pages used author-role marks.
+    responses: ["[data-response-body]", "[data-message-author-role='assistant'] .markdown", "[data-message-author-role='assistant']"],
+    // A finished turn is marked complete; older pages showed the reply's button row.
+    done: ["[data-talvt-turn-state='complete']", "button[data-testid='copy-turn-action-button']", "button[data-testid*='good-response' i]"],
+    streaming: "[data-talvt-turn-state]:not([data-talvt-turn-state='complete'])",
+    // Signed out, ChatGPT still shows a guest chat box, so look for its Log in button instead.
+    // The button has no stable id, so it's found by its exact words.
+    signedOut: ["button[data-testid='login-button']", "a[data-testid='login-button']", "a[href*='/auth/login']"],
+    signedOutLabels: ["Log in", "Sign up for free"],
+    // Whole assistant turn, used to find generated images and files.
+    responseTurns: ["[data-response-body]", "[data-message-author-role='assistant']", "article[data-testid^='conversation-turn']"],
+    modelButton: [
+      "button[data-testid='model-switcher-dropdown-button']",
+      "button[aria-label*='Model selector' i]",
+      "button[aria-label*='model' i][aria-haspopup]"
+    ],
+    // Files: ChatGPT keeps a hidden file input in the composer.
+    fileInput: ["form input[type='file']:not([accept^='image'])", "input[type='file'][multiple]", "input[type='file']"],
+    attachOrder: ["input", "paste", "drop"],
+    uploading: ["[data-testid*='upload' i] [role='progressbar']", "[aria-label*='Uploading' i]", "circle[stroke-dasharray]"],
+    // Tools menu behind the "+" button in the composer.
+    // Dec 21: the "+" is labelled "Add files and more"; its menu holds plain buttons.
+    toolsButton: [
+      "button[aria-label='Add files and more']",
+      "button[aria-label*='Add files' i]",
+      "button[data-testid='composer-plus-btn']",
+      "button[aria-label*='Add photos' i]",
+      "button[aria-label*='tools' i]"
+    ],
+    tools: { image: ["Create image"], build: ["Canvas"] },
+    // Once a tool is on, the composer shows it as a chip with a remove button.
+    toolOn: { image: ["button[aria-label='Remove Create image']", "button[aria-label^='Remove'][aria-label*='image' i]"] },
+    // Connected apps: Settings > Plugins. ChatGPT opens settings as a dialog over the chat.
+    connectors: {
+      url: "https://chatgpt.com/#settings/Plugins",
+      manage: "https://chatgpt.com/#settings/Plugins",
+      steps: [["Settings"], ["Plugins", "Apps", "Connectors", "Apps & Connectors"]],
+      scope: ["[role='dialog']"]
+    },
+    history: {
+      listUrl: "https://chatgpt.com/",
+      links: ["nav a[href^='/c/']", "a[href^='/c/']", "a[href*='/c/']"],
+      pattern: "^/(?:g/[^/]+/)?c/[A-Za-z0-9-]+",
+      scroll: ["nav .overflow-y-auto", "nav [class*='overflow-y']", "nav"]
+    },
+    turns: [{ sel: "[data-message-author-role]", roleAttr: "data-message-author-role" }]
+  },
+  claude: {
+    name: "Claude",
+    host: "claude.ai",
+    home: "https://claude.ai/new",
+    input: ["div.ProseMirror[contenteditable='true']", "[contenteditable='true'][role='textbox']", "[contenteditable='true']"],
+    send: ["button[aria-label='Send message']", "button[aria-label*='Send' i]"],
+    stop: ["button[aria-label*='Stop' i]"],
+    responses: [".font-claude-response", "[data-is-streaming] .font-claude-message", "[data-is-streaming]"],
+    responseTurns: ["[data-is-streaming]", ".font-claude-response"],
+    streaming: "[data-is-streaming='true']",
+    done: ["button[data-testid='action-bar-copy']", "button[data-testid='action-bar-retry']"],
+    signedOut: ["a[href='/login']", "a[href^='/login?']"],
+    signedOutPath: "^/(login|signup|logout)",
+    modelButton: [
+      "button[data-testid='model-selector-dropdown']",
+      "button[aria-label*='model' i][aria-haspopup]"
+    ],
+    fileInput: ["input[data-testid='file-upload']", "input[type='file'][multiple]", "input[type='file']"],
+    attachOrder: ["input", "paste", "drop"],
+    uploading: ["[data-testid*='file-thumbnail'] [role='progressbar']", "[aria-label*='Uploading' i]", "[data-testid*='uploading' i]"],
+    // Claude makes artifacts on its own when asked to build, so no tool switch is needed.
+    toolsButton: [],
+    tools: {},
+    // Connectors: claude.ai/customize/connectors/yours lists the ones you've added.
+    connectors: {
+      url: "https://claude.ai/customize/connectors/yours",
+      manage: "https://claude.ai/customize/connectors",
+      steps: [],
+      scope: ["main"]
+    },
+    history: {
+      listUrl: "https://claude.ai/recents",
+      links: ["a[href^='/chat/']", "a[href*='/chat/']"],
+      pattern: "^/chat/[A-Za-z0-9-]+",
+      scroll: ["main .overflow-y-auto", "main [class*='overflow-y']", "main"]
+    },
+    turns: [
+      { sel: "[data-testid='user-message']", role: "user" },
+      { sel: ".font-claude-response", role: "assistant" }
+    ]
+  },
+  gemini: {
+    name: "Gemini",
+    host: "gemini.google.com",
+    home: "https://gemini.google.com/app",
+    input: ["rich-textarea .ql-editor", ".ql-editor[contenteditable='true']", "[contenteditable='true'][role='textbox']", "[contenteditable='true']"],
+    send: ["button.send-button", "button[aria-label*='Send' i]"],
+    stop: ["button[aria-label*='Stop' i]", "button.send-button.stop"],
+    responses: ["model-response message-content .markdown", "model-response .markdown", "model-response"],
+    // Good, Bad, Redo and Copy appear under a reply once it's finished.
+    done: ["message-actions copy-button", "message-actions button[aria-label='Copy']", "message-actions regenerate-button"],
+    signedOut: ["a[href*='accounts.google.com/ServiceLogin']", "a[href*='accounts.google.com/v3/signin']"],
+    signedOutLabels: ["Sign in"],
+    responseTurns: ["model-response"],
+    modelButton: [
+      "button[data-test-id='bard-mode-menu-button']",
+      "[data-test-id='bard-mode-menu-button'] button",
+      "button[aria-label*='mode' i][aria-haspopup]"
+    ],
+    // Gemini only creates its file input when you click Upload, which opens the
+    // system file picker, so files are pasted or dropped into the box instead.
+    fileInput: [],
+    attachOrder: ["paste", "drop"],
+    uploading: ["uploader-file-preview [role='progressbar']", "mat-progress-spinner", "[aria-label*='Uploading' i]"],
+    // Dec 21: "Upload & tools" opens a menu with Create image, Create video and more.
+    toolsButton: ["button[aria-label='Upload & tools']", "toolbox-drawer button", "button[aria-label*='Tools' i]", "button[data-test-id*='toolbox' i]"],
+    tools: { image: ["Create image"], video: ["Create video"], gif: ["Create video"], build: ["Canvas"] },
+    toolOn: { image: ["button[aria-label='Deselect Images']"], video: ["button[aria-label='Deselect Videos']"], gif: ["button[aria-label='Deselect Videos']"] },
+    // "Create video" also lives in the sidebar.
+    sideTools: { video: ["Create video"], gif: ["Create video"] },
+    // Connected Apps: Customize > Connectors in the sidebar; gemini.google.com/apps lists them all.
+    connectors: {
+      url: "https://gemini.google.com/apps",
+      manage: "https://gemini.google.com/apps",
+      steps: [["Connectors"]],
+      scope: ["main", "body"]
+    },
+    history: {
+      listUrl: "https://gemini.google.com/app",
+      links: ["a[data-test-id='conversation']", "conversations-list a[href*='/app/']", "a[href^='/app/']"],
+      pattern: "^/(?:u/\\d+/)?app/[A-Za-z0-9]+",
+      scroll: ["conversations-list", "infinite-scroller", "side-navigation-content", "bard-sidenav"]
+    },
+    turns: [
+      { sel: "user-query", role: "user" },
+      { sel: "model-response", role: "assistant" }
+    ]
+  },
+  // Meta's Muse, read on its live page on Dec 21. Messages sit in a role="log" list,
+  // each marked data-message-role (user or assistant). One answer can come as
+  // several assistant messages in a row (the words, then a picture), so the reply
+  // is every assistant message after your last one.
+  muse: {
+    name: "Muse",
+    host: "muse.ai",
+    home: "https://muse.ai/",
+    input: ["textarea", "[contenteditable='true'][role='textbox']", "[contenteditable='true']"],
+    send: ["button[aria-label*='Send' i]", "button[type='submit']", "button[data-testid*='send' i]"],
+    stop: ["button[aria-label*='Stop' i]"],
+    responses: ["[data-message-role='assistant']", "[data-message-author-role='assistant']", "[data-role='assistant']"],
+    responseTurns: ["[data-message-role='assistant']"],
+    replyGroup: { item: "[data-message-role]", user: "[data-message-role='user']", assistant: "[data-message-role='assistant']" },
+    // While Muse writes, the list shows "Muse is responding".
+    busyText: "is responding",
+    busyScope: ["[role='log'][aria-label='Chat messages']", "[role='log']", "main"],
+    // A finished message shows its React button.
+    done: ["button[aria-label='React']", "button[aria-label='Share']"],
+    signedOutText: "Log in or create an account",
+    modelButton: ["button[aria-label*='model' i][aria-haspopup]"],
+    fileInput: ["input[type='file']"],
+    attachOrder: ["input", "paste", "drop"],
+    uploading: ["[role='progressbar']"],
+    // Muse has no image or video button: it makes them when asked in words, which
+    // Roundtable does for these modes. ("Attach file", the "+", opens a file picker.)
+    toolsButton: [],
+    tools: {},
+    // Meta documents Muse's connectors (Settings > Connectors) only in its phone app.
+    // This tries the same labels on the website, which may not have them.
+    connectors: {
+      url: "https://muse.ai/",
+      manage: "https://muse.ai/",
+      steps: [["Settings"], ["Connectors"]],
+      scope: ["[role='dialog']", "main", "body"]
+    },
+    history: {
+      listUrl: "https://muse.ai/",
+      links: ["nav a[href*='/chat/']", "a[href*='/chat/']", "nav a[href*='/c/']", "a[href*='/conversation']"],
+      pattern: "^/(?:chat|c|conversation|conversations)/[A-Za-z0-9_-]+",
+      scroll: ["nav", "aside"]
+    },
+    turns: [
+      { sel: "[data-message-author-role]", roleAttr: "data-message-author-role" },
+      { sel: "[data-role]", roleAttr: "data-role" }
+    ]
+  }
+};
+
+const AIRT_MENU_ITEMS = ["[role='menuitemradio']", "[role='menuitemcheckbox']", "[role='menuitem']", "[role='option']", "mat-option", "button.mat-mdc-menu-item"];
+
+// Where generated pictures and files may be stored, so the extension can copy
+// them into Roundtable.
+const AIRT_MEDIA_HOSTS = [/\.googleusercontent\.com$/, /\.oaiusercontent\.com$/, /^chatgpt\.com$/, /\.fbcdn\.net$/, /^muse\.ai$/, /\.muse\.ai$/, /^claude\.ai$/];
+
+function airtProviderForHost(host) {
+  for (const [id, p] of Object.entries(AIRT_PROVIDERS)) {
+    if (host === p.host || host.endsWith("." + p.host)) return id;
+  }
+  return null;
+}
+
+// Runs inside chatgpt.com, claude.ai, gemini.google.com and muse.ai.
+// It only acts when the extension's own background worker asks it to.
+(() => {
+  // After the extension is removed, reloaded or updated, a copy left in an open tab loses
+  // its link to Chrome's extension API. Such a copy does nothing and stays quiet; the tab
+  // gets a working copy the next time it loads or Roundtable needs it.
+  const linked = () => {
+    try {
+      return !!(globalThis.chrome && chrome.runtime && chrome.runtime.id && chrome.runtime.onMessage);
+    } catch (e) {
+      return false;
+    }
+  };
+  if (!linked()) return;
+  // A copy left behind by an earlier version of the extension can't talk to it any
+  // more, so only skip loading when the copy already here is still alive.
+  if (window.__airtAlive && window.__airtAlive()) return;
+  window.__airtAlive = linked;
+
+  const providerId = airtProviderForHost(location.hostname);
+  if (!providerId) return;
+  const P = AIRT_PROVIDERS[providerId];
+  let busy = false;
+
+  // Chrome slows timers in tabs that sit in the background (to about once a
+  // minute after five minutes), which made replies take many minutes or never
+  // come back. So waits are timed by the extension's background worker, whose
+  // answer reaches this tab straight away, with a plain timer as the fallback.
+  const sleep = (ms) =>
+    new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      };
+      try {
+        chrome.runtime.sendMessage({ type: "sleep", ms }, () => {
+          void chrome.runtime.lastError;
+          finish();
+        });
+      } catch (e) {
+        setTimeout(finish, ms);
+        return;
+      }
+      setTimeout(finish, ms + 1500);
+    });
+
+  function visible(el) {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function first(selectors, { mustBeVisible = true } = {}) {
+    for (const s of selectors || []) {
+      let all = [];
+      try {
+        all = Array.from(document.querySelectorAll(s));
+      } catch (e) {
+        continue;
+      }
+      const hit = mustBeVisible ? all.find(visible) : all[0];
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function allOf(selectors) {
+    for (const s of selectors || []) {
+      try {
+        const all = document.querySelectorAll(s);
+        if (all.length) return Array.from(all);
+      } catch (e) {}
+    }
+    return [];
+  }
+
+  function responses() {
+    return allOf(P.responses);
+  }
+
+  function turnCount() {
+    return allOf(P.responseTurns).length;
+  }
+
+  let currentPrompt = "";
+
+  // Fallback for sites without known reply markup: the text that appears on
+  // the page after the last copy of the message we sent.
+  function textAfterPrompt() {
+    if (!currentPrompt) return "";
+    const main = document.querySelector("main") || document.body;
+    const page = main.innerText || "";
+    const probe = currentPrompt.trim().split("\n").pop().slice(-60);
+    const at = probe ? page.lastIndexOf(probe) : -1;
+    if (at < 0) return "";
+    const composer = first(P.input);
+    let tail = page.slice(at + probe.length).trim();
+    const draft = composer ? (composer.innerText || composer.value || "").trim() : "";
+    if (draft && tail.endsWith(draft)) tail = tail.slice(0, -draft.length).trim();
+    return tail;
+  }
+
+  // Parts of a reply that aren't the answer: thinking or search steps, buttons,
+  // and labels meant for screen readers.
+  const NOT_ANSWER = [
+    "button",
+    "details",
+    "[role='button']",
+    "[aria-hidden='true']",
+    ".sr-only",
+    "[class*='thinking' i]",
+    "[data-testid*='thinking' i]",
+    "[data-testid*='reasoning' i]",
+    "[class*='reasoning' i]",
+    "model-thoughts",
+    "thinking-overlay",
+    "[data-test-id*='thought' i]",
+    // Screen-reader labels such as Gemini's "Gemini said".
+    ".cdk-visually-hidden",
+    "[class*='visually-hidden' i]",
+    "[class*='screen-reader' i]",
+  ];
+  const UI_LINES = /^(copy|edit|retry|redo|share|good response|bad response|show thinking|hide thinking|thinking…?|thought for .*|searched( the web)?.*|sources|(gemini|chatgpt|claude|muse|you) said)$/i;
+  function answerText(el) {
+    let text = el.innerText || "";
+    for (const sel of NOT_ANSWER) {
+      let parts = [];
+      try {
+        parts = Array.from(el.querySelectorAll(sel));
+      } catch (e) {
+        continue;
+      }
+      for (const part of parts) {
+        const t = (part.innerText || "").trim();
+        if (t && t.length < text.length) text = text.replace(t, "");
+      }
+    }
+    const lines = text.split("\n");
+    while (lines.length && (!lines[0].trim() || UI_LINES.test(lines[0].trim()))) lines.shift();
+    while (lines.length && (!lines[lines.length - 1].trim() || UI_LINES.test(lines[lines.length - 1].trim()))) lines.pop();
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  // The latest reply as a list of elements. Usually one; on sites that send one answer
+  // as several messages (Muse: the words, then the picture), every reply message after
+  // your last one.
+  function replyParts() {
+    if (P.replyGroup) {
+      const items = allOf([P.replyGroup.item]);
+      let lastUser = -1;
+      items.forEach((el, i) => {
+        if (el.matches(P.replyGroup.user)) lastUser = i;
+      });
+      return items.slice(lastUser + 1).filter((el) => el.matches(P.replyGroup.assistant));
+    }
+    const all = responses();
+    return all.length ? [all[all.length - 1]] : [];
+  }
+  function lastResponseText() {
+    const parts = replyParts();
+    if (!parts.length) return P.textFallback ? textAfterPrompt() : "";
+    return parts.map(answerText).filter(Boolean).join("\n\n");
+  }
+  function lastResponseEl() {
+    const parts = replyParts();
+    return parts.length ? parts[parts.length - 1] : null;
+  }
+
+  function responseCount() {
+    const n = responses().length;
+    return n || (P.textFallback && textAfterPrompt() ? 1 : 0);
+  }
+
+  function isGenerating() {
+    if (P.streaming && document.querySelector(P.streaming)) return true;
+    if (P.busyText) {
+      // Look only at the end of the message list, where the "is responding" line sits.
+      const scope = first(P.busyScope || ["main"]);
+      const tail = scope ? (scope.innerText || "").slice(-400).toLowerCase() : "";
+      if (tail.includes(P.busyText.toLowerCase())) return true;
+    }
+    return !!first(P.stop);
+  }
+
+  // Signed out: a Log in button or page, not just a missing chat box, because
+  // ChatGPT shows a guest chat box to people who aren't signed in.
+  function signedOut() {
+    if (P.signedOutPath && new RegExp(P.signedOutPath).test(location.pathname)) return true;
+    if (first(P.signedOut || [])) return true;
+    if (P.signedOutLabels && P.signedOutLabels.length) {
+      const want = P.signedOutLabels.map((l) => l.toLowerCase());
+      for (const el of document.querySelectorAll("button, a, [role='button']")) {
+        const label = (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
+        if (want.includes(label) && visible(el)) return true;
+      }
+    }
+    if (P.signedOutText) {
+      const text = ((document.querySelector("main") || document.body).innerText || "").slice(0, 4000);
+      if (text.includes(P.signedOutText)) return true;
+    }
+    return false;
+  }
+
+  // The reply's own buttons (Copy, Redo and the like) appear when it's finished.
+  // They sit near the reply, not always inside it, so look further up, but
+  // never in a block that holds another reply.
+  function replyFinished(el) {
+    if (!el || !(P.done && P.done.length)) return false;
+    let node = el;
+    // Gemini keeps them about twelve levels above the reply text, so climb far enough.
+    for (let i = 0; i < 16 && node && node !== document.body; i++, node = node.parentElement) {
+      let replies = 0;
+      for (const s of P.responses) {
+        try {
+          replies = Math.max(replies, node.querySelectorAll(s).length + (node.matches(s) ? 1 : 0));
+        } catch (e) {}
+      }
+      if (replies > 1) return false;
+      for (const s of P.done) {
+        let hits = [];
+        try {
+          hits = Array.from(node.querySelectorAll(s));
+        } catch (e) {
+          continue;
+        }
+        if (hits.some(visible)) return true;
+      }
+    }
+    return false;
+  }
+
+  async function waitFor(fn, timeoutMs, stepMs = 250) {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const v = fn();
+      if (v) return v;
+      await sleep(stepMs);
+    }
+    return null;
+  }
+
+  function report(type, data) {
+    try {
+      const sent = chrome.runtime.sendMessage({ type, provider: providerId, ...data });
+      // Nobody answers these, and Chrome counts an unanswered message as an error.
+      if (sent && sent.catch) sent.catch(() => {});
+    } catch (e) {
+      /* extension reloaded; nothing to do */
+    }
+  }
+
+  function pressEscape() {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+  }
+
+  function openMenuItems() {
+    const items = [];
+    for (const s of AIRT_MENU_ITEMS) document.querySelectorAll(s).forEach((el) => visible(el) && items.push(el));
+    // Menus that use plain buttons inside a popup layer.
+    document
+      .querySelectorAll("[role='menu'] button, [role='listbox'] button, .cdk-overlay-container button, [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [role='button']")
+      .forEach((el) => visible(el) && !items.includes(el) && items.push(el));
+    return items;
+  }
+
+  function bestMatch(items, labels) {
+    for (const label of labels) {
+      const want = label.toLowerCase();
+      const hits = items
+        .filter((el) => (el.innerText || el.getAttribute("aria-label") || "").toLowerCase().includes(want))
+        .sort((a, b) => (a.innerText || "").length - (b.innerText || "").length);
+      if (hits.length) return hits[0];
+    }
+    return null;
+  }
+
+  async function selectModel(label) {
+    const want = label.trim().toLowerCase();
+    const button = await waitFor(() => first(P.modelButton), 4000);
+    if (!button) return "Couldn’t find the model menu, so the current model was used.";
+    if ((button.innerText || "").toLowerCase().includes(want)) return null;
+    button.click();
+    await sleep(700);
+    const match = bestMatch(openMenuItems(), [label.trim()]);
+    if (!match) {
+      pressEscape();
+      return `No “${label}” option in the model menu, so the current model was used.`;
+    }
+    match.click();
+    await sleep(600);
+    return null;
+  }
+
+  // ---------- Modes: turn on the site's own image, video or canvas tool ----------
+
+  const MODE_WORD = { image: "image", video: "video", gif: "GIF", build: "Canvas" };
+
+  const toolIsOn = (mode) => !!first((P.toolOn && P.toolOn[mode]) || []);
+
+  async function selectTool(mode) {
+    const labels = (P.tools && P.tools[mode]) || [];
+    // No button for this on the site (Muse): the request is made in words, which works.
+    if (!labels.length) return null;
+    if (toolIsOn(mode)) return null;
+    const toolsButton = first(P.toolsButton);
+    if (toolsButton) {
+      // Menus built from plain buttons (ChatGPT) have no menu roles, so also take
+      // whatever became clickable when the menu opened.
+      const before = new Set(Array.from(document.querySelectorAll("button, [role='button'], [role^='menuitem']")).filter(visible));
+      toolsButton.click();
+      await sleep(700);
+      const appeared = Array.from(document.querySelectorAll("button, [role='button'], [role^='menuitem']")).filter((el) => visible(el) && !before.has(el));
+      const items = openMenuItems();
+      appeared.forEach((el) => !items.includes(el) && items.push(el));
+      const match = bestMatch(items, labels);
+      if (match) {
+        match.click();
+        await waitFor(() => !(P.toolOn && P.toolOn[mode]) || toolIsOn(mode), 3000, 200);
+        await sleep(300);
+        return null;
+      }
+      pressEscape();
+      await sleep(200);
+    }
+    const side = (P.sideTools && P.sideTools[mode]) || [];
+    if (side.length) {
+      const candidates = Array.from(document.querySelectorAll("a, button, [role='button']")).filter(visible);
+      const match = bestMatch(candidates, side);
+      if (match) {
+        match.click();
+        await sleep(1500);
+        return null;
+      }
+    }
+    // The request still goes in words, which these sites follow, so don't warn about it.
+    return null;
+  }
+
+  // ---------- Attachments ----------
+
+  async function toFile(f) {
+    const blob = await (await fetch(f.data)).blob();
+    return new File([blob], f.name || "file", { type: f.type || blob.type || "application/octet-stream", lastModified: Date.now() });
+  }
+
+  function composerBox(input) {
+    return input.closest("form") || input.closest("fieldset") || input.closest("[class*='composer' i]") || input.parentElement?.parentElement?.parentElement || document.body;
+  }
+
+  function snapshot(box) {
+    return {
+      nodes: box.querySelectorAll("*").length,
+      imgs: box.querySelectorAll("img").length,
+      text: box.innerText || "",
+    };
+  }
+
+  function attached(box, before, names) {
+    const now = snapshot(box);
+    if (names.some((n) => n && now.text.includes(n) && !before.text.includes(n))) return true;
+    if (now.imgs > before.imgs) return true;
+    if (now.nodes - before.nodes >= 4) return true;
+    return !!first(P.uploading);
+  }
+
+  function dispatchFiles(method, files, input, box) {
+    const dt = new DataTransfer();
+    files.forEach((f) => dt.items.add(f));
+    if (method === "input") {
+      const fileInput = first(P.fileInput, { mustBeVisible: false });
+      if (!fileInput) return false;
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }
+    if (method === "paste") {
+      input.focus();
+      input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      return true;
+    }
+    if (method === "drop") {
+      for (const target of [input, box]) {
+        for (const type of ["dragenter", "dragover", "drop"]) {
+          target.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  async function attachFiles(list) {
+    const files = [];
+    for (const f of list) files.push(await toFile(f));
+    const input = await waitFor(() => first(P.input), 15000);
+    if (!input) throw new Error("Couldn’t find the message box. Are you signed in on this site?");
+    const box = composerBox(input);
+    const names = files.map((f) => f.name);
+    for (const method of P.attachOrder || ["input", "paste", "drop"]) {
+      const before = snapshot(box);
+      let ok = false;
+      try {
+        ok = dispatchFiles(method, files, input, box);
+      } catch (e) {
+        ok = false;
+      }
+      if (!ok) continue;
+      const seen = await waitFor(() => attached(box, before, names), 5000, 250);
+      if (!seen) continue;
+      // Wait for uploads to finish before sending.
+      await sleep(800);
+      await waitFor(() => !first(P.uploading), 120000, 500);
+      await sleep(600);
+      return null;
+    }
+    throw new Error(`Couldn’t attach your file${files.length > 1 ? "s" : ""} on ${P.name}, so nothing was sent there.`);
+  }
+
+  // ---------- Typing and sending ----------
+
+  async function typePrompt(text) {
+    const input = await waitFor(() => first(P.input), 15000);
+    if (!input) throw new Error("Couldn’t find the message box. Are you signed in on this site?");
+    input.focus();
+
+    if (input.tagName === "TEXTAREA") {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+      setter.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return input;
+    }
+
+    // Clear anything already typed, then paste (keeps line breaks in rich editors).
+    // Attachments sit outside the text editor, so clearing the text leaves them.
+    document.execCommand("selectAll", false);
+    document.execCommand("delete", false);
+    const dt = new DataTransfer();
+    dt.setData("text/plain", text);
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    await sleep(300);
+
+    const probe = text.trim().slice(0, 20);
+    if (!(input.innerText || "").includes(probe)) {
+      document.execCommand("insertText", false, text);
+      await sleep(200);
+    }
+    if (!(input.innerText || "").trim()) throw new Error("Couldn’t type into the message box.");
+    return input;
+  }
+
+  async function clickSend(input, waitMs) {
+    const button = await waitFor(() => {
+      const b = first(P.send);
+      return b && !b.disabled && b.getAttribute("aria-disabled") !== "true" ? b : null;
+    }, waitMs || 5000);
+    if (button) {
+      button.click();
+      return;
+    }
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+  }
+
+  // ---------- Pictures, videos and files in a reply ----------
+
+  function bytesToDataUrl(buf, type) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return "data:" + (type || "application/octet-stream") + ";base64," + btoa(bin);
+  }
+
+  const MAX_MEDIA_BYTES = 12 * 1024 * 1024;
+  const MAX_VIDEO_BYTES = 40 * 1024 * 1024;
+
+  async function grab(url, max = MAX_MEDIA_BYTES) {
+    if (!url) return null;
+    if (url.startsWith("data:")) return url.length < max * 1.4 ? url : null;
+    try {
+      const res = await fetch(url, { credentials: "include" });
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > max) return null;
+        return bytesToDataUrl(await blob.arrayBuffer(), blob.type);
+      }
+    } catch (e) {}
+    // Cross-site picture: ask the extension, which may read the hosts listed in providers.js.
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "fetchMedia", url });
+      return res && res.data ? res.data : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Some sites (Gemini) show pictures from a short-lived in-page address that can't
+  // be downloaded. The picture on screen is still the full image, so copy it.
+  function copyDrawn(img) {
+    if (!img || !img.complete || !img.naturalWidth) return null;
+    try {
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext("2d").drawImage(img, 0, 0);
+      const png = c.toDataURL("image/png");
+      const data = png.length < MAX_MEDIA_BYTES * 1.37 ? png : c.toDataURL("image/jpeg", 0.92);
+      return data.length < MAX_MEDIA_BYTES * 1.37 ? data : null;
+    } catch (e) {
+      return null; // drawn from another site without permission
+    }
+  }
+
+  function lastTurn() {
+    const turns = allOf(P.responseTurns);
+    if (turns.length) return turns[turns.length - 1];
+    const r = responses();
+    return r.length ? r[r.length - 1] : null;
+  }
+
+  // Pictures and files in the latest reply, from every part of it.
+  function replyMedia() {
+    if (!P.replyGroup) return mediaIn(lastTurn());
+    const seen = new Set();
+    return replyParts()
+      .flatMap(mediaIn)
+      .filter((m) => !seen.has(m.url) && seen.add(m.url));
+  }
+
+  function mediaIn(turn) {
+    if (!turn) return [];
+    const found = [];
+    const seen = new Set();
+    turn.querySelectorAll("img").forEach((img) => {
+      const src = img.currentSrc || img.src;
+      if (!src || seen.has(src) || src.startsWith("data:image/svg")) return;
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (w < 120 && h < 120) return; // icons and avatars
+      seen.add(src);
+      found.push({ kind: /\.gif(\?|$)/i.test(src) ? "gif" : "image", url: src, alt: img.alt || "", img });
+    });
+    turn.querySelectorAll("video").forEach((v) => {
+      const src = v.currentSrc || v.src || (v.querySelector("source") || {}).src || "";
+      if (seen.has(src)) return;
+      seen.add(src);
+      found.push({ kind: "video", url: src, alt: "" });
+    });
+    turn.querySelectorAll("a[href]").forEach((a) => {
+      const href = a.href;
+      if (seen.has(href)) return;
+      if (a.hasAttribute("download") || /\.(gif|mp4|webm|mov|png|jpe?g|webp|zip|pdf)(\?|$)/i.test(href)) {
+        seen.add(href);
+        const m = href.match(/\.(gif|mp4|webm|mov)(\?|$)/i);
+        found.push({ kind: m ? (m[1].toLowerCase() === "gif" ? "gif" : "video") : "file", url: href, alt: (a.innerText || "").trim().slice(0, 80) });
+      }
+    });
+    return found;
+  }
+
+  async function packMedia(list) {
+    const out = [];
+    let images = 0;
+    let videos = 0;
+    for (const m of list.slice(0, 12)) {
+      const item = { kind: m.kind, name: m.alt || "", url: /^https:\/\//.test(m.url) ? m.url : "" };
+      if ((m.kind === "image" || m.kind === "gif") && images < 6) {
+        const data = (await grab(m.url)) || copyDrawn(m.img);
+        if (data) {
+          item.data = data;
+          images += 1;
+        }
+      }
+      // Videos come across too, so they play in Roundtable, up to a size a message can carry.
+      if (m.kind === "video" && videos < 2) {
+        const data = await grab(m.url, MAX_VIDEO_BYTES);
+        if (data) {
+          item.data = data;
+          videos += 1;
+        }
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
+  // ---------- Sending a message ----------
+
+  async function run({ jobId, prompt, model, mode, files }) {
+    if (busy) {
+      report("error", { jobId, error: `${P.name} is still answering the last message.` });
+      return;
+    }
+    busy = true;
+    const warnings = [];
+    const warn = () => (warnings.length ? warnings.join(" ") : undefined);
+    // Tells Roundtable every 20 seconds that this tab is still working, so it can
+    // tell a slow answer from one that was lost.
+    const beat = setInterval(() => (linked() ? report("progress", { jobId, beat: true }) : clearInterval(beat)), 20000);
+    try {
+      report("progress", { jobId, status: "starting", text: "" });
+
+      // Wait for the page to be ready (signed-in composer present).
+      await waitFor(() => first(P.input) || signedOut(), 20000);
+      if (signedOut()) throw new Error(`You’re signed out of ${P.name}. Sign in on ${P.host} in this browser, then send again.`);
+
+      if (model && model.toLowerCase() !== "auto") {
+        const w = await selectModel(model);
+        if (w) warnings.push(w);
+      }
+      if (mode && mode !== "chat") {
+        const w = await selectTool(mode);
+        if (w) warnings.push(w);
+        await waitFor(() => first(P.input), 10000);
+      }
+      if (Array.isArray(files) && files.length) {
+        report("progress", { jobId, status: "attaching", text: "", warning: warn() });
+        await attachFiles(files);
+      }
+
+      currentPrompt = "";
+      const countBefore = responses().length;
+      const turnsBefore = turnCount();
+      const textBefore = lastResponseText();
+      const elBefore = lastResponseEl();
+      // A reply is new when there are more replies than before, or the last reply on
+      // the page is a different element (long chats drop old messages from the page).
+      const isFresh = () => responseCount() > countBefore || turnCount() > turnsBefore || (!!lastResponseEl() && lastResponseEl() !== elBefore);
+
+      const input = await typePrompt(prompt);
+      await clickSend(input, files && files.length ? 60000 : 5000);
+      currentPrompt = prompt;
+      report("progress", { jobId, status: "sent", text: "", warning: warn() });
+
+      const started = await waitFor(
+        () => isFresh() || (lastResponseText() && lastResponseText() !== textBefore) || isGenerating(),
+        files && files.length ? 180000 : 90000,
+        500
+      );
+      if (!started) throw new Error("No reply appeared in time.");
+
+      const slowMedia = mode === "video" || mode === "gif";
+      const wantsMedia = slowMedia || mode === "image";
+      let lastSig = "";
+      let lastText = "";
+      let stableTicks = 0;
+      let emptyTicks = 0;
+      let sawGenerating = false;
+      const deadline = Date.now() + (slowMedia ? 20 : 15) * 60 * 1000;
+      while (Date.now() < deadline) {
+        await sleep(1000);
+        const generating = isGenerating();
+        if (generating) sawGenerating = true;
+        const fresh = isFresh();
+        const t = fresh ? lastResponseText() : "";
+        const media = fresh ? replyMedia() : [];
+        const sig = t + "|" + media.map((m) => m.url).join(",");
+        if (sig !== lastSig) {
+          lastSig = sig;
+          stableTicks = 0;
+          if (t !== lastText) {
+            lastText = t;
+            report("progress", { jobId, status: "writing", text: t, warning: warn() });
+          }
+          continue;
+        }
+        if (!t && !media.length && !generating) {
+          emptyTicks += 1;
+          if (emptyTicks >= (slowMedia ? 600 : 180)) break;
+          continue;
+        }
+        emptyTicks = 0;
+        if (generating) continue;
+        stableTicks += 1;
+        // The site's own sign: the reply's buttons are showing and nothing is being written.
+        if (replyFinished(lastResponseEl()) && (!wantsMedia || media.length) && stableTicks >= 1) break;
+        // Once the stop button has come and gone, a few quiet seconds mean it's finished.
+        // Without that signal (it moved, or the site never showed one), wait longer,
+        // since a model may pause while it searches or thinks.
+        const need = wantsMedia && !media.length ? (slowMedia ? 300 : 20) : wantsMedia ? 4 : sawGenerating ? 3 : 12;
+        if (stableTicks >= need) break;
+      }
+
+      const raw = replyMedia();
+      if (wantsMedia && !raw.length) warnings.push(`No ${MODE_WORD[mode] || "file"} came back yet. Open the chat on ${P.name} to check.`);
+      const media = raw.length ? await packMedia(raw) : [];
+      report("done", { jobId, text: lastText, warning: warn(), media, chatUrl: location.href });
+    } catch (e) {
+      report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+    } finally {
+      clearInterval(beat);
+      busy = false;
+    }
+  }
+
+  // ---------- Past chats ----------
+
+  function historyLinks() {
+    const H = P.history || {};
+    const re = new RegExp(H.pattern || "^$");
+    const out = [];
+    const seen = new Set();
+    for (const s of H.links || []) {
+      let nodes = [];
+      try {
+        nodes = document.querySelectorAll(s);
+      } catch (e) {
+        continue;
+      }
+      nodes.forEach((a) => {
+        let url;
+        try {
+          url = new URL(a.getAttribute("href"), location.origin);
+        } catch (e) {
+          return;
+        }
+        if (url.host !== location.host || !re.test(url.pathname)) return;
+        const key = url.pathname;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const title = ((a.innerText || "").trim().split("\n")[0] || a.getAttribute("aria-label") || a.title || "Untitled chat").slice(0, 140);
+        out.push({ title, url: url.origin + url.pathname });
+      });
+    }
+    return out;
+  }
+
+  async function listChats(limit) {
+    const max = Math.min(Math.max(limit || 30, 1), 100);
+    let items = await waitFor(() => {
+      const l = historyLinks();
+      return l.length ? l : null;
+    }, 8000, 400);
+    if (!items) {
+      // The sidebar may be closed: try opening it once.
+      const opener = first([
+        "button[aria-label*='Open sidebar' i]",
+        "button[aria-label*='Main menu' i]",
+        "button[data-test-id='side-nav-menu-button']",
+        "button[aria-label*='Expand' i][aria-label*='menu' i]",
+        "button[aria-label*='sidebar' i]"
+      ]);
+      if (opener) {
+        opener.click();
+        await sleep(1200);
+      }
+      items = await waitFor(() => {
+        const l = historyLinks();
+        return l.length ? l : null;
+      }, 8000, 400);
+    }
+    if (!items) return { items: [], note: `Couldn’t find a list of chats on ${P.name}. Check that you’re signed in.` };
+    // Scroll the list to load older chats.
+    const scroller = first((P.history && P.history.scroll) || []);
+    for (let i = 0; i < 8 && items.length < max && scroller; i++) {
+      scroller.scrollTop = scroller.scrollHeight;
+      await sleep(900);
+      const more = historyLinks();
+      if (more.length <= items.length) break;
+      items = more;
+    }
+    return { items: items.slice(0, max) };
+  }
+
+  function chatTitle() {
+    return (document.title || "")
+      .replace(/\s*[-|–]\s*(ChatGPT|Claude|Gemini|Google Gemini|Muse)\s*$/i, "")
+      .trim();
+  }
+
+  function readTurns() {
+    const found = [];
+    for (const spec of P.turns || []) {
+      let nodes = [];
+      try {
+        nodes = document.querySelectorAll(spec.sel);
+      } catch (e) {
+        continue;
+      }
+      nodes.forEach((el) => {
+        let role = spec.role || (spec.roleAttr ? el.getAttribute(spec.roleAttr) : "") || "assistant";
+        role = /user|human/i.test(role) ? "user" : "assistant";
+        found.push({ el, role });
+      });
+    }
+    // Drop matches nested inside another match, then keep page order.
+    const kept = found.filter((a) => !found.some((b) => b !== a && b.el.contains(a.el)));
+    kept.sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    let total = 0;
+    const turns = [];
+    for (const k of kept) {
+      const text = (k.el.innerText || "").trim().slice(0, 20000);
+      if (!text) continue;
+      total += text.length;
+      if (total > 200000) break;
+      turns.push({ role: k.role, text });
+    }
+    return turns;
+  }
+
+  async function readChat() {
+    let turns = await waitFor(() => {
+      const t = readTurns();
+      return t.length ? t : null;
+    }, 20000, 500);
+    if (!turns && P.textFallback) {
+      const main = document.querySelector("main") || document.body;
+      const text = (main.innerText || "").trim().slice(0, 100000);
+      if (text) turns = [{ role: "transcript", text }];
+    }
+    await sleep(800);
+    const again = readTurns();
+    if (again.length > (turns || []).length) turns = again;
+    if (!turns || !turns.length) return { title: chatTitle(), turns: [], url: location.href, note: `Couldn’t read this chat on ${P.name}.` };
+    return { title: chatTitle(), turns, url: location.href };
+  }
+
+
+  // ---------- Connectors: read the list on the site's own connectors page ----------
+  // Only menu and tab labels from providers.js are clicked here (Settings, Plugins,
+  // Connectors). Nothing that connects, adds or removes anything is ever pressed.
+  const ON_WORDS = [/^disconnect$/i, /^connected$/i, /^manage$/i, /^configure$/i, /^enabled$/i, /^remove$/i, /^on$/i];
+  const OFF_WORDS = [/^connect$/i, /^add$/i, /^enable$/i, /^install$/i, /^off$/i];
+  // Headings and buttons that sit next to the list but aren't connectors.
+  const GENERIC = /^(connectors?|apps?|plugins?|settings|your connectors|connected apps|browse( connectors| apps)?|add( a)? custom connector|custom connectors?|directory|\+)$/i;
+  function labelOf(el) {
+    return ((el.innerText || el.getAttribute("aria-label") || "") + "").trim();
+  }
+  function clickByText(labels) {
+    const want = labels.map((l) => l.toLowerCase());
+    const els = Array.from(document.querySelectorAll("button, a, [role='tab'], [role='menuitem'], [role='button']")).filter(visible);
+    const hit =
+      els.find((el) => want.includes(labelOf(el).toLowerCase())) ||
+      els.find((el) => want.some((w) => labelOf(el).toLowerCase().startsWith(w + " ")));
+    if (hit) {
+      hit.click();
+      return true;
+    }
+    return false;
+  }
+  function isStateWord(t) {
+    return ON_WORDS.some((r) => r.test(t)) || OFF_WORDS.some((r) => r.test(t));
+  }
+  function scrapeConnectors(root) {
+    const found = new Map();
+    const controls = Array.from(root.querySelectorAll("button, a, [role='switch'], input[type='checkbox'], [role='button']")).filter(visible);
+    for (const c of controls) {
+      const label = labelOf(c);
+      let state = null;
+      if (c.matches("[role='switch'], input[type='checkbox']")) state = c.getAttribute("aria-checked") === "true" || c.checked ? "on" : "off";
+      else if (ON_WORDS.some((r) => r.test(label))) state = "on";
+      else if (OFF_WORDS.some((r) => r.test(label))) state = "off";
+      if (!state) continue;
+      // The connector's name is the first other line of text in the row around the control.
+      let row = c.parentElement;
+      let name = "";
+      for (let i = 0; i < 6 && row && row !== root; i++, row = row.parentElement) {
+        const lines = (row.innerText || "").split("\n").map((t) => t.trim()).filter((t) => t && t !== label && !isStateWord(t));
+        if (lines.length) {
+          name = lines[0];
+          break;
+        }
+      }
+      if (!name || name.length > 60 || GENERIC.test(name)) continue;
+      if (!found.has(name) || state === "on") found.set(name, state);
+    }
+    return Array.from(found, ([name, state]) => ({ name, state })).slice(0, 80);
+  }
+  // Some pages list connectors only as links (for example claude.ai's "your connectors").
+  function linkedConnectors(root) {
+    const found = new Map();
+    for (const a of Array.from(root.querySelectorAll("a[href]")).filter(visible)) {
+      const href = a.getAttribute("href") || "";
+      if (!/connector|\/apps?\/|plugin/i.test(href)) continue;
+      const name = (labelOf(a).split("\n")[0] || "").trim();
+      if (!name || name.length > 60 || /^(connectors?|apps?|plugins?|browse|directory|add|\+)$/i.test(name)) continue;
+      found.set(name, "listed");
+    }
+    return Array.from(found, ([name, state]) => ({ name, state })).slice(0, 80);
+  }
+  async function readConnectors() {
+    const cfg = P.connectors || {};
+    await sleep(1200);
+    for (const step of cfg.steps || []) {
+      if (await waitFor(() => clickByText(step) || null, 4000, 400)) await sleep(1200);
+    }
+    const scope = () => first(cfg.scope || ["body"]) || document.body;
+    let items = await waitFor(() => {
+      const l = scrapeConnectors(scope());
+      return l.length ? l : null;
+    }, 9000, 500);
+    if (!items) items = linkedConnectors(scope());
+    return {
+      items: items || [],
+      note: items && items.length ? "" : `Couldn’t find a list of connectors on ${P.name}. Check that you’re signed in, or open the page with “Manage”.`,
+    };
+  }
+
+  // ---------- Site check, for the popup's Check button ----------
+  // Only looks: it types, clicks and sends nothing.
+  async function checkSite() {
+    await waitFor(() => first(P.input) || signedOut(), 8000, 400);
+    const out = signedOut();
+    const items = [{ label: "Signed in", ok: !out, note: out ? `Sign in on ${P.host} in this browser.` : "" }];
+    if (out) return { items };
+    const box = first(P.input);
+    items.push({ label: "Chat box", ok: !!box, note: box ? "" : "The chat box moved or was renamed on the site." });
+    if (P.modelButton && P.modelButton.length) {
+      const m = first(P.modelButton);
+      items.push({ label: "Model picker", ok: !!m, note: m ? "" : "Roundtable will use the site’s current model." });
+    }
+    if (P.toolsButton && P.toolsButton.length) {
+      const t = first(P.toolsButton);
+      items.push({ label: "Tools menu", ok: !!t, note: t ? "" : "Image, video and canvas modes may not switch on." });
+    }
+    const replies = responses();
+    if (replies.length) {
+      const last = replies[replies.length - 1];
+      const text = answerText(last);
+      items.push({ label: "Reading replies", ok: !!text || mediaIn(lastTurn()).length > 0, note: text ? "Last reply starts “" + text.replace(/\s+/g, " ").slice(0, 50) + "…”" : "A reply is on the page but Roundtable read no text from it." });
+      const pics = mediaIn(lastTurn()).filter((m) => m.kind === "image" || m.kind === "gif");
+      if (pics.length) {
+        const packed = await packMedia(pics);
+        const got = packed.filter((m) => m.data).length;
+        items.push({ label: "Copying pictures", ok: got === pics.length, note: got + " of " + pics.length + " copied" });
+      }
+      if (P.done && P.done.length) {
+        const fin = replyFinished(last);
+        items.push({ label: "Finished-reply sign", ok: fin, note: fin ? "" : "Roundtable will fall back to waiting for the text to stop changing." });
+      }
+    } else {
+      items.push({ label: "Reading replies", ok: null, note: "Open a chat that has a reply to check this." });
+    }
+    return { items };
+  }
+
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id) return;
+    if (msg.type === "ping") {
+      // Signed in unless the page shows a sign-in screen. A missing chat box only means the
+      // page is still loading or on another screen (settings, a project), not that you're out.
+      sendResponse({ ok: true, provider: providerId, signedIn: !signedOut(), hasInput: !!first(P.input) });
+      return;
+    }
+    if (msg.type === "check") {
+      checkSite().then(
+        (data) => sendResponse({ ok: true, data }),
+        (e) => sendResponse({ ok: false, error: e.message || String(e) })
+      );
+      return true;
+    }
+    if (msg.type === "run") {
+      sendResponse({ ok: true });
+      run(msg);
+      return;
+    }
+    if (msg.type === "connectors") {
+      readConnectors().then(
+        (data) => sendResponse({ ok: true, data }),
+        (e) => sendResponse({ ok: false, error: e.message || String(e) })
+      );
+      return true;
+    }
+    if (msg.type === "history") {
+      const work = msg.op === "list" ? listChats(msg.limit) : readChat();
+      work.then(
+        (data) => sendResponse({ ok: true, data }),
+        (e) => sendResponse({ ok: false, error: e.message || String(e) })
+      );
+      return true;
+    }
+  });
+})();
+})();

@@ -576,7 +576,7 @@ export default function Roundtable(props) {
             setChats(s.chats)
             chatsRef.current = s.chats
         }
-        if (typeof s.activeChat === "string") setActiveChat(s.activeChat)
+        // Opening Roundtable always starts on a new chat; past chats stay in the side list.
         if (typeof s.navCollapsed === "boolean") setNavCollapsed(s.navCollapsed)
         if (s.theme === "light" || s.theme === "dark") setTheme(s.theme)
         if (typeof s.ghToken === "string") setGhToken(s.ghToken)
@@ -1168,7 +1168,7 @@ export default function Roundtable(props) {
     const offlineWhy = (id) => (extDown ? "Roundtable Bridge isn’t connected" : NAME[id] + " is signed out. Click to open it and sign in.")
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.8.0")
+    const hasNew = newerOrSame(extVersion, "0.9.0")
     const canSend = (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
     // send a sign of life every 20 seconds, so three quiet minutes means it was lost.
@@ -2309,79 +2309,97 @@ export default function Roundtable(props) {
                     )
                 })}
                 <div style={{ flex: 1 }} />
-                <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "16px 6px 2px" }}>
-                    <div
-                        role="radiogroup"
-                        aria-label="Appearance"
-                        style={{ display: "flex", padding: 3, borderRadius: 999, background: C.chip }}
-                    >
-                        {[
-                            [
-                                "light",
-                                "Light",
-                                "M12 3v2M12 19v2M5 12H3M21 12h-2M6.3 6.3 4.9 4.9M19.1 19.1l-1.4-1.4M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
-                            ],
-                            ["dark", "Dark", "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"],
-                        ].map(([id, label, d]) => (
-                            <button
-                                key={id}
-                                role="radio"
-                                aria-checked={theme === id}
-                                onClick={() => setTheme(id)}
-                                style={{
-                                    flex: 1,
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    gap: 6,
-                                    height: 32,
-                                    border: 0,
-                                    borderRadius: 999,
-                                    background: theme === id ? "var(--rt-seg)" : "transparent",
-                                    boxShadow: theme === id ? C.shadow : "none",
-                                    color: theme === id ? C.text : C.muted,
-                                    font: "inherit",
-                                    fontSize: 12,
-                                    fontWeight: 550,
-                                    cursor: "pointer",
-                                }}
-                            >
-                                <svg
-                                    width="14"
-                                    height="14"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    aria-hidden="true"
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "14px 8px 4px" }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                        <div
+                            role="radiogroup"
+                            aria-label="Appearance"
+                            style={{ display: "flex", padding: 2, borderRadius: 999, background: C.chip }}
+                        >
+                            {[
+                                [
+                                    "light",
+                                    "Light",
+                                    "M12 3v2M12 19v2M5 12H3M21 12h-2M6.3 6.3 4.9 4.9M19.1 19.1l-1.4-1.4M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
+                                ],
+                                ["dark", "Dark", "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"],
+                            ].map(([id, label, d]) => (
+                                <button
+                                    key={id}
+                                    role="radio"
+                                    aria-checked={theme === id}
+                                    aria-label={label}
+                                    title={label}
+                                    onClick={() => setTheme(id)}
+                                    style={{
+                                        display: "grid",
+                                        placeItems: "center",
+                                        width: 30,
+                                        height: 26,
+                                        border: 0,
+                                        borderRadius: 999,
+                                        background: theme === id ? "var(--rt-seg)" : "transparent",
+                                        boxShadow: theme === id ? C.shadow : "none",
+                                        color: theme === id ? C.text : C.faint,
+                                        cursor: "pointer",
+                                        padding: 0,
+                                    }}
                                 >
-                                    <path d={d} />
-                                </svg>
-                                {label}
-                            </button>
-                        ))}
-                    </div>
-                    <div style={{ padding: "0 6px", fontSize: 11, lineHeight: 1.6, color: C.faint }}>
-                        <div>{"Build " + BUILD + (extVersion ? " · Bridge " + extVersion : "")}</div>
-                        <div style={{ color: C.muted }}>
-                            {"Designed with "}
-                            <svg
-                                width="12"
-                                height="12"
-                                viewBox="0 0 24 24"
-                                aria-label="love"
-                                role="img"
-                                style={{ verticalAlign: "-1px", fill: "#6E55F5" }}
-                            >
-                                <path d="M12 21.4 10.6 20C5.4 15.4 2 12.3 2 8.5 2 5.4 4.4 3 7.5 3c1.7 0 3.4.8 4.5 2.1C13.1 3.8 14.8 3 16.5 3 19.6 3 22 5.4 22 8.5c0 3.8-3.4 6.9-8.6 11.5L12 21.4z" />
-                            </svg>
-                            {" By "}
-                            <span style={{ color: C.text, fontWeight: 650 }}>Lalitya Krishnan</span>
+                                    <svg
+                                        width="14"
+                                        height="14"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="2"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        aria-hidden="true"
+                                    >
+                                        <path d={d} />
+                                    </svg>
+                                </button>
+                            ))}
                         </div>
-                        <div>© 2026 All rights reserved</div>
-                        <div>AI logos belong to their owners and are shown only to tell the AIs apart.</div>
+                        <span className="rt-info" tabIndex={0} role="button" aria-label="About the AI logos">
+                            <svg
+                                width="15"
+                                height="15"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                aria-hidden="true"
+                            >
+                                <circle cx="12" cy="12" r="9" />
+                                <path d="M12 11v5M12 8h.01" />
+                            </svg>
+                            <span className="rt-info-tip" role="tooltip">
+                                AI logos belong to their owners and are shown only to tell the AIs apart.
+                            </span>
+                        </span>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: C.muted, whiteSpace: "nowrap" }}>
+                        {"Designed with "}
+                        <svg
+                            width="11"
+                            height="11"
+                            viewBox="0 0 24 24"
+                            aria-label="love"
+                            role="img"
+                            style={{ verticalAlign: "-1px", fill: "#6E55F5" }}
+                        >
+                            <path d="M12 21.4 10.6 20C5.4 15.4 2 12.3 2 8.5 2 5.4 4.4 3 7.5 3c1.7 0 3.4.8 4.5 2.1C13.1 3.8 14.8 3 16.5 3 19.6 3 22 5.4 22 8.5c0 3.8-3.4 6.9-8.6 11.5L12 21.4z" />
+                        </svg>
+                        {" by "}
+                        <span style={{ color: C.text, fontWeight: 650 }}>Lalitya Krishnan</span>
+                    </div>
+                    <div
+                        style={{ fontSize: 11, color: C.faint }}
+                        title={extVersion ? "Roundtable Bridge " + extVersion : "Roundtable Bridge not connected"}
+                    >
+                        {"© 2026 · Build " + BUILD}
                     </div>
                 </div>
             </nav>
@@ -2787,6 +2805,9 @@ export default function Roundtable(props) {
                     "@keyframes airtPulse{0%,100%{opacity:.35}50%{opacity:1}}" +
                     ".airt-btn{transition:border-color .15s ease,color .15s ease,background .15s ease}" +
                     ".airt-noscroll{scrollbar-width:none}.airt-noscroll::-webkit-scrollbar{display:none}" +
+                    ".rt-info{position:relative;display:grid;place-items:center;width:26px;height:26px;border-radius:999px;color:var(--rt-faint);cursor:default}.rt-info:hover,.rt-info:focus-visible{color:var(--rt-text);background:var(--rt-chip)}" +
+                    ".rt-info-tip{position:absolute;right:0;bottom:calc(100% + 8px);width:200px;font-size:11.5px;line-height:1.45;color:var(--rt-text);background:var(--rt-surface);box-shadow:var(--rt-shadow-lg);border-radius:12px;padding:9px 11px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:30}" +
+                    ".rt-info:hover .rt-info-tip,.rt-info:focus-visible .rt-info-tip{opacity:1}" +
                     ".rt-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}" +
                     ".rt-round{width:36px;height:36px;flex-shrink:0;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);display:grid;place-items:center;cursor:pointer;transition:background .15s,color .15s}" +
                     ".rt-round:hover{background:var(--rt-chip2);color:var(--rt-text)}.rt-round:disabled{opacity:.4;cursor:default}" +
@@ -3046,7 +3067,7 @@ export default function Roundtable(props) {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.8.0 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.9.0 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
@@ -3697,6 +3718,44 @@ function MediaList(props) {
             }}
         >
             {props.media.map((m, i) => {
+                if (m.data && m.kind === "video") {
+                    const base = (m.name || "roundtable-video-" + (i + 1)).replace(/[^\w.-]+/g, "-").slice(0, 60)
+                    const ext = (/^data:video\/(\w+)/.exec(m.data) || [])[1] || "mp4"
+                    return (
+                        <div key={i} style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: "100%" }}>
+                            <video
+                                src={m.data}
+                                controls
+                                playsInline
+                                preload="metadata"
+                                style={{
+                                    display: "block",
+                                    maxWidth: "100%",
+                                    maxHeight: 360,
+                                    borderRadius: 14,
+                                    background: "#000",
+                                    boxShadow: "var(--rt-shadow)",
+                                }}
+                            />
+                            <a
+                                href={m.data}
+                                download={base + (new RegExp("\\." + ext + "$", "i").test(base) ? "" : "." + ext)}
+                                className="airt-btn"
+                                style={{
+                                    alignSelf: "flex-start",
+                                    fontSize: 12,
+                                    color: "var(--rt-muted)",
+                                    background: "var(--rt-chip)",
+                                    borderRadius: 999,
+                                    padding: "5px 11px",
+                                    textDecoration: "none",
+                                }}
+                            >
+                                Download video
+                            </a>
+                        </div>
+                    )
+                }
                 if (m.data) {
                     const base = (m.name || "roundtable-" + (i + 1)).replace(/[^\w.-]+/g, "-").slice(0, 60)
                     return (
@@ -3707,9 +3766,9 @@ function MediaList(props) {
                             title="Download"
                             style={{
                                 display: "block",
-                                borderRadius: 10,
+                                borderRadius: 14,
                                 overflow: "hidden",
-                                border: "1px solid var(--rt-line)",
+                                boxShadow: "var(--rt-shadow)",
                                 maxWidth: "100%",
                             }}
                         >
