@@ -90,11 +90,11 @@ const THEME_VARS =
     ".rt-root{--rt-bg:#0C0B14;--rt-side:#0F0E18;--rt-surface:#16151F;--rt-raised:#1F1D2C;--rt-chip:rgba(255,255,255,.055);--rt-chip2:rgba(255,255,255,.09);--rt-seg:#2B2940;" +
     "--rt-line:rgba(255,255,255,.06);--rt-line2:rgba(255,255,255,.12);--rt-text:#F4F2FF;--rt-muted:#A6A1C2;--rt-faint:#716C8E;" +
     "--rt-accent-soft:#9F90FF;--rt-accent-ink:#D2CBFF;--rt-accent-bg:rgba(110,85,245,.17);--rt-amber:#FFB547;--rt-red:#FF6B5B;--rt-green:#4ADE80;" +
-    "--rt-shadow:0 1px 2px rgba(0,0,0,.35),0 8px 24px rgba(10,8,24,.32),0 0 0 1px rgba(150,130,255,.05);--rt-shadow-lg:0 2px 8px rgba(0,0,0,.4),0 24px 60px rgba(10,8,24,.45),0 0 0 1px rgba(150,130,255,.06);--rt-glow:0 2px 8px rgba(0,0,0,.4),0 0 0 1px rgba(140,120,255,.22),0 10px 36px rgba(110,85,245,.26),0 0 64px rgba(110,85,245,.14);--rt-glow-on:0 2px 8px rgba(0,0,0,.4),0 0 0 1px rgba(150,130,255,.42),0 12px 44px rgba(110,85,245,.40),0 0 90px rgba(110,85,245,.24);color-scheme:dark}" +
+    "--rt-shadow:0 1px 2px rgba(0,0,0,.35),0 8px 24px rgba(10,8,24,.32),0 0 0 1px rgba(150,130,255,.05);--rt-shadow-lg:0 2px 8px rgba(0,0,0,.4),0 24px 60px rgba(10,8,24,.45),0 0 0 1px rgba(150,130,255,.06);--rt-glow:0 2px 8px rgba(0,0,0,.4),0 10px 36px rgba(110,85,245,.26),0 0 64px rgba(110,85,245,.14);--rt-glow-on:0 2px 8px rgba(0,0,0,.4),0 12px 44px rgba(110,85,245,.40),0 0 90px rgba(110,85,245,.24);color-scheme:dark}" +
     ".rt-root[data-theme=light]{--rt-bg:#F6F5FB;--rt-side:#EEECF6;--rt-surface:#FFFFFF;--rt-raised:#F2F0FA;--rt-chip:rgba(22,20,42,.05);--rt-chip2:rgba(22,20,42,.09);--rt-seg:#FFFFFF;" +
     "--rt-line:rgba(22,20,42,.07);--rt-line2:rgba(22,20,42,.14);--rt-text:#16142A;--rt-muted:#5D5878;--rt-faint:#8F8AA8;" +
     "--rt-accent-soft:#6E55F5;--rt-accent-ink:#4B36D6;--rt-accent-bg:rgba(110,85,245,.11);--rt-amber:#A8630A;--rt-red:#CF3A2A;--rt-green:#15803D;" +
-    "--rt-shadow:0 1px 2px rgba(20,16,40,.06),0 8px 22px rgba(30,24,60,.07),0 0 0 1px rgba(110,85,245,.04);--rt-shadow-lg:0 2px 8px rgba(20,16,40,.07),0 22px 50px rgba(30,24,60,.12),0 0 0 1px rgba(110,85,245,.05);--rt-glow:0 1px 3px rgba(20,16,40,.06),0 0 0 1px rgba(110,85,245,.16),0 10px 34px rgba(110,85,245,.18),0 0 60px rgba(110,85,245,.10);--rt-glow-on:0 1px 3px rgba(20,16,40,.06),0 0 0 1px rgba(110,85,245,.34),0 12px 42px rgba(110,85,245,.28),0 0 84px rgba(110,85,245,.18);color-scheme:light}" +
+    "--rt-shadow:0 1px 2px rgba(20,16,40,.06),0 8px 22px rgba(30,24,60,.07),0 0 0 1px rgba(110,85,245,.04);--rt-shadow-lg:0 2px 8px rgba(20,16,40,.07),0 22px 50px rgba(30,24,60,.12),0 0 0 1px rgba(110,85,245,.05);--rt-glow:0 1px 3px rgba(20,16,40,.06),0 10px 34px rgba(110,85,245,.18),0 0 60px rgba(110,85,245,.10);--rt-glow-on:0 1px 3px rgba(20,16,40,.06),0 12px 42px rgba(110,85,245,.28),0 0 84px rgba(110,85,245,.18);color-scheme:light}" +
     ".rt-root[data-theme=light] .rt-logo-chatgpt{filter:invert(.92)}"
 const IRIS = ["#D2CBFF", "#9F90FF", "#6E55F5", "#3F2BB5"]
 /* global __RT_BUILD__ */
@@ -2865,7 +2865,7 @@ export default function Roundtable(props) {
                     ".rt-info:hover .rt-info-tip,.rt-info:focus-visible .rt-info-tip{opacity:1}" +
                     // Messages fade and blur as they scroll under the input bar, instead of stopping at a line.
                     ".rt-dock{position:relative;z-index:2}" +
-                    ".rt-composer{box-shadow:var(--rt-glow);transition:box-shadow .3s ease;animation:rt-glow 4.8s ease-in-out infinite}" +
+                    ".rt-composer{position:relative;box-shadow:var(--rt-glow);transition:box-shadow .3s ease;animation:rt-glow 4.8s ease-in-out infinite}" +
                     ".rt-composer:focus-within{box-shadow:var(--rt-glow-on);animation:none}" +
                     ".rt-composer.rt-drag{box-shadow:0 0 0 2px #6E55F5,var(--rt-glow-on);animation:none}" +
                     "@keyframes rt-glow{0%,100%{box-shadow:var(--rt-glow)}50%{box-shadow:var(--rt-glow-on)}}" +
@@ -3084,7 +3084,7 @@ export default function Roundtable(props) {
                         className="rt-dock"
                         style={{
                             flexShrink: 0,
-                            padding: narrow ? "0 12px 10px" : "0 24px 20px",
+                            padding: narrow ? "8px 12px 10px" : "12px 24px 20px",
                         }}
                     >
                         <div
