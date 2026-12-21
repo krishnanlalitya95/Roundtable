@@ -86,11 +86,11 @@ const C = {
     shadowLg: "var(--rt-shadow-lg)",
 }
 const THEME_VARS =
-    ".rt-root{--rt-bg:var(--rt-bg);--rt-side:#0F0E18;--rt-surface:#16151F;--rt-raised:#1F1D2C;--rt-chip:rgba(255,255,255,.055);--rt-chip2:rgba(255,255,255,.09);" +
+    ".rt-root{--rt-bg:var(--rt-bg);--rt-side:#0F0E18;--rt-surface:#16151F;--rt-raised:#1F1D2C;--rt-chip:rgba(255,255,255,.055);--rt-chip2:rgba(255,255,255,.09);--rt-seg:#2B2940;" +
     "--rt-line:rgba(255,255,255,.06);--rt-line2:rgba(255,255,255,.12);--rt-text:var(--rt-text);--rt-muted:var(--rt-muted);--rt-faint:#716C8E;" +
     "--rt-accent-soft:#9F90FF;--rt-accent-ink:#D2CBFF;--rt-accent-bg:rgba(110,85,245,.17);--rt-amber:#FFB547;--rt-red:#FF6B5B;--rt-green:#4ADE80;" +
     "--rt-shadow:0 1px 2px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.22);--rt-shadow-lg:0 2px 6px rgba(0,0,0,.35),0 18px 48px rgba(0,0,0,.42);color-scheme:dark}" +
-    ".rt-root[data-theme=light]{--rt-bg:#F6F5FB;--rt-side:#EEECF6;--rt-surface:#FFFFFF;--rt-raised:#F2F0FA;--rt-chip:rgba(22,20,42,.05);--rt-chip2:rgba(22,20,42,.09);" +
+    ".rt-root[data-theme=light]{--rt-bg:#F6F5FB;--rt-side:#EEECF6;--rt-surface:#FFFFFF;--rt-raised:#F2F0FA;--rt-chip:rgba(22,20,42,.05);--rt-chip2:rgba(22,20,42,.09);--rt-seg:#FFFFFF;" +
     "--rt-line:rgba(22,20,42,.07);--rt-line2:rgba(22,20,42,.14);--rt-text:#16142A;--rt-muted:#5D5878;--rt-faint:#8F8AA8;" +
     "--rt-accent-soft:#6E55F5;--rt-accent-ink:#4B36D6;--rt-accent-bg:rgba(110,85,245,.11);--rt-amber:#A8630A;--rt-red:#CF3A2A;--rt-green:#15803D;" +
     "--rt-shadow:0 1px 2px rgba(22,20,42,.06),0 6px 18px rgba(22,20,42,.06);--rt-shadow-lg:0 2px 6px rgba(22,20,42,.05),0 18px 44px rgba(22,20,42,.11);color-scheme:light}" +
@@ -2337,7 +2337,7 @@ export default function Roundtable(props) {
                                     height: 32,
                                     border: 0,
                                     borderRadius: 999,
-                                    background: theme === id ? C.surface : "transparent",
+                                    background: theme === id ? "var(--rt-seg)" : "transparent",
                                     boxShadow: theme === id ? C.shadow : "none",
                                     color: theme === id ? C.text : C.muted,
                                     font: "inherit",
@@ -2379,8 +2379,8 @@ export default function Roundtable(props) {
                             </svg>
                             {" By "}
                             <span style={{ color: C.text, fontWeight: 650 }}>Lalitya Krishnan</span>
-                            {" · © 2026 All rights reserved"}
                         </div>
+                        <div>© 2026 All rights reserved</div>
                         <div>AI logos belong to their owners and are shown only to tell the AIs apart.</div>
                     </div>
                 </div>
