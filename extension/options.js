@@ -1,5 +1,5 @@
 // Roundtable popup: shows whether a Roundtable page is connected, and the state of each AI site.
-const LOGO = { claude: "logos/claude-color.svg", chatgpt: "logos/openai.svg", gemini: "logos/gemini-color.svg", muse: "logos/metaai-color.svg" };
+const LOGO = { claude: "logos/claude-color.svg", chatgpt: "logos/openai.svg", gemini: "logos/gemini-color.svg", muse: "logos/muse-color.svg" };
 const ORDER = ["claude", "chatgpt", "gemini", "muse"];
 const $ = (id) => document.getElementById(id);
 
