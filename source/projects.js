@@ -93,18 +93,34 @@ export function appendEntry(text, entry) {
 // What a model is told about the project. On a new chat it gets the header and
 // as many recent entries as fit (sinceCount null); when it carries on its
 // earlier chat it gets only the entries after the first sinceCount.
-export function contextFor(text, sinceCount) {
+export function contextFor(text, sinceCount, limit) {
+    const cap = typeof limit === "number" && limit > 0 ? limit : CONTEXT_LIMIT
     const entries = parseEntries(text)
     const header = headerOf(text)
     if (sinceCount != null) {
         const fresh = entries.slice(sinceCount)
         if (!fresh.length) return ""
-        return "Project log, entries added since we last talked (from " + LOG_FILE + "):\n\n" + fresh.join("\n\n")
+        // Cap the delta too: keep the newest entries that fit.
+        const picked = []
+        let size = 0
+        for (let i = fresh.length - 1; i >= 0; i--) {
+            if (picked.length && size + fresh[i].length > cap) break
+            picked.unshift(fresh[i].length > cap ? fresh[i].slice(0, cap) + "\n[entry trimmed]" : fresh[i])
+            size += picked[0].length + 2
+        }
+        const skipped = fresh.length - picked.length
+        return (
+            "Project log, entries added since we last talked (from " +
+            LOG_FILE +
+            "):\n\n" +
+            (skipped ? "[" + skipped + " older new entries left out]\n\n" : "") +
+            picked.join("\n\n")
+        )
     }
     const picked = []
     let size = header.length
     for (let i = entries.length - 1; i >= 0; i--) {
-        if (size + entries[i].length > CONTEXT_LIMIT) break
+        if (size + entries[i].length > cap) break
         picked.unshift(entries[i])
         size += entries[i].length + 2
     }
@@ -138,6 +154,75 @@ export function splitLogLine(reply) {
         }
     }
     return { text: reply || "", log: "" }
+}
+
+// ---------- Chat context ----------
+//
+// The transcript of one Roundtable chat, formatted to hand to an AI that is
+// starting a fresh site chat (full history) or resuming one that missed some
+// turns (only the missing runs). Keeps the first message and the most recent
+// turns that fit the limit, so a follow-up always knows what came before.
+const PROVIDER_NAMES = { claude: "Claude", chatgpt: "ChatGPT", gemini: "Gemini", muse: "Muse" }
+function clipText(s, max) {
+    const t = String(s || "").trim()
+    return t.length > max ? t.slice(0, max).trimEnd() + "\n[trimmed]" : t
+}
+export function chatContext(runs, opts) {
+    const o = opts || {}
+    const limit = typeof o.limit === "number" && o.limit > 0 ? o.limit : 12000
+    const list = (Array.isArray(runs) ? runs : []).filter((r) => r && (r.body || r.shown))
+    if (!list.length) return ""
+    const mediaMode = o.mode === "image" || o.mode === "video" || o.mode === "gif"
+    const turns = list.map((run) => {
+        let out = "You: " + clipText(run.body || run.shown, 2000)
+        if (run.files && run.files.length) out += "\n[Attached: " + run.files.map((f) => f.name).filter(Boolean).join(", ") + "]"
+        ;(run.targets || []).forEach((t) => {
+            const r = (run.results || {})[t]
+            if (!r) return
+            const name = (o.names && o.names[t]) || PROVIDER_NAMES[t] || t
+            const text = r.text ? splitLogLine(r.text).text : ""
+            if (text) out += "\n\n" + name + ": " + clipText(text, 3000)
+            else if (r.status === "error") out += "\n\n" + name + ": [didn't finish" + (r.error ? ": " + clipText(r.error, 300) : "") + "]"
+            const made = []
+            ;(r.media || []).forEach((m) => made.push(m.name || m.kind || "file"))
+            ;(r.generated || []).forEach((g) => made.push(String(g).split("/").pop()))
+            if (made.length) out += "\n[" + name + " made: " + made.join(", ") + "]"
+        })
+        return out
+    })
+    const header =
+        (o.delta
+            ? "While we were talking in this chat, these messages and answers happened that you haven't seen yet. Read them so you have the full context:"
+            : "We are continuing a chat" + (o.title ? " called \u201c" + o.title + "\u201d" : "") + ". Here is the conversation so far, so you have the full context:") +
+        (mediaMode ? "\n(Context only \u2014 do not render or recreate anything from it unless my next message asks.)" : "")
+    const closing = "Now, my next message:"
+    const budget = Math.max(500, limit - header.length - closing.length - 40)
+    let picked = turns
+    let omitted = 0
+    const total = turns.reduce((n, t) => n + t.length + 6, 0)
+    if (total > budget && turns.length > 1) {
+        const first = clipText(turns[0], Math.max(400, Math.floor(budget * 0.25)))
+        let size = first.length + 6
+        const recent = []
+        for (let i = turns.length - 1; i >= 1; i--) {
+            if (recent.length && size + turns[i].length + 6 > budget) break
+            recent.unshift(clipText(turns[i], Math.max(400, budget - size)))
+            size += recent[0].length + 6
+        }
+        omitted = turns.length - 1 - recent.length
+        picked = [first].concat(recent)
+    } else if (total > budget) {
+        picked = [clipText(turns[0], budget)]
+    }
+    return (
+        header +
+        "\n\n" +
+        picked[0] +
+        (omitted ? "\n\n[" + omitted + " earlier turn" + (omitted > 1 ? "s" : "") + " omitted]" : "") +
+        (picked.length > 1 ? "\n\n---\n\n" + picked.slice(1).join("\n\n---\n\n") : "") +
+        "\n\n---\n\n" +
+        closing
+    )
 }
 
 // ---------- GitHub ----------

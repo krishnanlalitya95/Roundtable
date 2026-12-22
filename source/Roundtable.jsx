@@ -1,6 +1,6 @@
 import { LOGO } from "./logos.js"
 // Roundtable: one box for Claude, ChatGPT, Gemini and Muse, sent through the Roundtable Bridge extension.
-// Started as a Framer code component; this is now the source of truth. Build with source/build.sh.
+// This file is the source of truth. Build with source/build.sh.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
     LOG_ASK,
@@ -17,6 +17,7 @@ import {
     safeFileName,
     textToBase64,
     contextFor,
+    chatContext,
     createRepo,
     formatEntry,
     newLog,
@@ -33,22 +34,18 @@ const PROVIDERS = [
     {
         id: "claude",
         name: "Claude",
-        tint: "#D97757",
     },
     {
         id: "chatgpt",
         name: "ChatGPT",
-        tint: "#10A37F",
     },
     {
         id: "gemini",
         name: "Gemini",
-        tint: "#5B8DEF",
     },
     {
         id: "muse",
         name: "Muse",
-        tint: "#F472B6",
     },
 ]
 const NAME = {
@@ -56,12 +53,6 @@ const NAME = {
     chatgpt: "ChatGPT",
     gemini: "Gemini",
     muse: "Muse",
-}
-const TINT = {
-    claude: "#D97757",
-    chatgpt: "#10A37F",
-    gemini: "#5B8DEF",
-    muse: "#F472B6",
 }
 // Roundtable brand: the Block mark in the Iris ramp. Colours are CSS variables
 // (set on the root for dark and light), so one set of styles serves both themes.
@@ -82,18 +73,17 @@ const C = {
     accentBg: "var(--rt-accent-bg)",
     amber: "var(--rt-amber)",
     red: "var(--rt-red)",
-    green: "var(--rt-green)",
     shadow: "var(--rt-shadow)",
     shadowLg: "var(--rt-shadow-lg)",
 }
 const THEME_VARS =
     ".rt-root{--rt-bg:#0C0B14;--rt-side:#0F0E18;--rt-surface:#16151F;--rt-raised:#1F1D2C;--rt-chip:rgba(255,255,255,.055);--rt-chip2:rgba(255,255,255,.09);--rt-seg:#2B2940;" +
-    "--rt-line:rgba(255,255,255,.06);--rt-line2:rgba(255,255,255,.12);--rt-text:#F4F2FF;--rt-muted:#A6A1C2;--rt-faint:#716C8E;" +
-    "--rt-accent-soft:#9F90FF;--rt-accent-ink:#D2CBFF;--rt-accent-bg:rgba(110,85,245,.17);--rt-amber:#FFB547;--rt-red:#FF6B5B;--rt-green:#4ADE80;" +
+    "--rt-line:rgba(255,255,255,.06);--rt-line2:rgba(255,255,255,.12);--rt-text:#F4F2FF;--rt-muted:#A6A1C2;--rt-faint:#8B86A8;" +
+    "--rt-accent-soft:#9F90FF;--rt-accent-ink:#D2CBFF;--rt-accent-bg:rgba(110,85,245,.17);--rt-amber:#FFB547;--rt-red:#FF6B5B;" +
     "--rt-shadow:0 1px 2px rgba(0,0,0,.35),0 8px 24px rgba(10,8,24,.32),0 0 0 1px rgba(150,130,255,.05);--rt-shadow-lg:0 2px 8px rgba(0,0,0,.4),0 24px 60px rgba(10,8,24,.45),0 0 0 1px rgba(150,130,255,.06);--rt-glow:0 2px 8px rgba(0,0,0,.4),0 8px 28px rgba(110,85,245,.12),0 0 48px rgba(110,85,245,.06);--rt-glow-on:0 2px 8px rgba(0,0,0,.4),0 10px 34px rgba(110,85,245,.20),0 0 64px rgba(110,85,245,.10);color-scheme:dark}" +
     ".rt-root[data-theme=light]{--rt-bg:#F6F5FB;--rt-side:#EEECF6;--rt-surface:#FFFFFF;--rt-raised:#F2F0FA;--rt-chip:rgba(22,20,42,.05);--rt-chip2:rgba(22,20,42,.09);--rt-seg:#FFFFFF;" +
-    "--rt-line:rgba(22,20,42,.07);--rt-line2:rgba(22,20,42,.14);--rt-text:#16142A;--rt-muted:#5D5878;--rt-faint:#8F8AA8;" +
-    "--rt-accent-soft:#6E55F5;--rt-accent-ink:#4B36D6;--rt-accent-bg:rgba(110,85,245,.11);--rt-amber:#A8630A;--rt-red:#CF3A2A;--rt-green:#15803D;" +
+    "--rt-line:rgba(22,20,42,.07);--rt-line2:rgba(22,20,42,.14);--rt-text:#16142A;--rt-muted:#5D5878;--rt-faint:#655F88;" +
+    "--rt-accent-soft:#6E55F5;--rt-accent-ink:#4B36D6;--rt-accent-bg:rgba(110,85,245,.11);--rt-amber:#A8630A;--rt-red:#CF3A2A;" +
     "--rt-shadow:0 1px 2px rgba(20,16,40,.06),0 8px 22px rgba(30,24,60,.07),0 0 0 1px rgba(110,85,245,.04);--rt-shadow-lg:0 2px 8px rgba(20,16,40,.07),0 22px 50px rgba(30,24,60,.12),0 0 0 1px rgba(110,85,245,.05);--rt-glow:0 1px 3px rgba(20,16,40,.06),0 10px 34px rgba(110,85,245,.18),0 0 60px rgba(110,85,245,.10);--rt-glow-on:0 1px 3px rgba(20,16,40,.06),0 12px 42px rgba(110,85,245,.28),0 0 84px rgba(110,85,245,.18);color-scheme:light}" +
     ".rt-root[data-theme=light] .rt-logo-chatgpt{filter:invert(.92)}"
 const IRIS = ["#D2CBFF", "#9F90FF", "#6E55F5", "#3F2BB5"]
@@ -236,6 +226,58 @@ function newerOrSame(v, want) {
     return true
 }
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+// One AI's saved site chat for a Roundtable chat. Anything malformed is dropped
+// rather than trusted, so a bad restore can't resume the wrong conversation.
+function cleanSite(site) {
+    const out = {}
+    if (!isObj(site)) return out
+    Object.keys(NAME).forEach((t) => {
+        const v = site[t]
+        if (!isObj(v)) return
+        out[t] = {
+            url: chatLink(typeof v.url === "string" ? v.url : "", t),
+            seen: typeof v.seen === "number" && v.seen >= 0 ? v.seen : 0,
+            throughAt: typeof v.throughAt === "number" ? v.throughAt : 0,
+            updatedAt: typeof v.updatedAt === "number" ? v.updatedAt : 0,
+        }
+    })
+    return out
+}
+// Connector names from a scraped page: trimmed, deduped (best state wins), sorted.
+function normaliseConnectors(items) {
+    const rank = { on: 3, listed: 2, off: 1 }
+    const byName = {}
+    ;(Array.isArray(items) ? items : []).forEach((i) => {
+        const name = String((i && i.name) || "").replace(/\s+/g, " ").trim().slice(0, 60)
+        if (!name) return
+        const state = i && (i.state === "on" || i.state === "off") ? i.state : "listed"
+        const key = name.toLowerCase()
+        if (!byName[key] || rank[state] > rank[byName[key].state]) byName[key] = { name, state }
+    })
+    return Object.values(byName)
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .slice(0, 80)
+}
+// Merge chats from another tab: newest chat wins, but each AI's saved site
+// chat merges on its own timestamp so neither tab loses a resume link.
+function mergeChats(local, incoming) {
+    const byId = {}
+    ;(local || []).forEach((c) => (byId[c.id] = c))
+    ;(incoming || []).forEach((c) => {
+        const mine = byId[c.id]
+        if (!mine) {
+            byId[c.id] = c
+            return
+        }
+        const base = (c.updatedAt || 0) >= (mine.updatedAt || 0) ? c : mine
+        const site = { ...(mine.site || {}) }
+        Object.keys(c.site || {}).forEach((t) => {
+            if (!site[t] || (c.site[t].updatedAt || 0) >= (site[t].updatedAt || 0)) site[t] = c.site[t]
+        })
+        byId[c.id] = { ...base, site, updatedAt: Math.max(c.updatedAt || 0, mine.updatedAt || 0) }
+    })
+    return Object.values(byId).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+}
 // Saved history from an older/broken version must never crash the page or
 // wedge saving: keep only entries shaped the way the UI expects.
 function cleanStore(raw) {
@@ -253,8 +295,27 @@ function cleanStore(raw) {
                 r.targets.every((t) => isObj(r.results[t]) && typeof r.results[t].status === "string"),
         )
     else delete s.runs
-    if (Array.isArray(s.chats)) s.chats = s.chats.filter((c) => isObj(c) && typeof c.id === "string" && typeof c.title === "string")
+    if (Array.isArray(s.chats))
+        s.chats = s.chats
+            .filter((c) => isObj(c) && typeof c.id === "string" && typeof c.title === "string")
+            .map((c) => ({ ...c, site: cleanSite(c.site), updatedAt: typeof c.updatedAt === "number" ? c.updatedAt : c.createdAt || 0 }))
     else delete s.chats
+    if (isObj(s.connectors)) {
+        const conn = {}
+        Object.keys(NAME).forEach((id) => {
+            const c = s.connectors[id]
+            if (!isObj(c)) return
+            conn[id] = {
+                items: normaliseConnectors(c.items),
+                note: typeof c.note === "string" ? c.note : "",
+                error: typeof c.error === "string" ? c.error : "",
+                at: typeof c.at === "number" ? c.at : 0,
+                sourceName: typeof c.sourceName === "string" ? c.sourceName : "",
+                unreadable: !!c.unreadable,
+            }
+        })
+        s.connectors = conn
+    }
     if (Array.isArray(s.projects)) s.projects = s.projects.filter((x) => isObj(x) && typeof x.id === "string" && typeof x.name === "string")
     else delete s.projects
     ;["selected", "chosenModel", "homeUrls", "connectors", "modePicks", "relayCfg"].forEach((k) => {
@@ -495,11 +556,7 @@ class Relay {
         this.onMsg = onMsg
         this.onState = onState
     }
-} /**
- * @framerSupportedLayoutWidth any-prefer-fixed
- * @framerSupportedLayoutHeight any-prefer-fixed
- */
-export default function Roundtable(props) {
+}export default function Roundtable(props) {
     const { extensionId, style } = props
     const models = useMemo(
         () => ({
@@ -600,18 +657,91 @@ export default function Roundtable(props) {
         url: "",
         key: "",
         pass: "",
+        hostId: "",
+        hostName: "",
+        clientId: "",
+        relayPick: "",
     })
     const [hostMode, setHostMode] = useState(false)
     const [relayState, setRelayState] = useState("off")
-    const [macOnline, setMacOnline] = useState(false)
+    const [hosts, setHosts] = useState({}) // hostId -> { name, lastSeen } Macs answering on the relay
+    const [hostTick, setHostTick] = useState(0)
     const relayRef = useRef(null)
     const relayOnMsgRef = useRef(() => {})
     const relayReadyRef = useRef(false)
+    const relayCfgRef = useRef(relayCfg)
+    relayCfgRef.current = relayCfg
     const runsRef = useRef([])
     const remoteRuns = useRef(new Set())
+    const remoteClientRef = useRef({}) // remote run id -> phone clientId to answer
+    const runHostRef = useRef({}) // run id -> hostId it was sent to (pinned; never rerouted)
+    const pendingConnRef = useRef({}) // relay connector check id -> { provider, resolve }
     const sentRef = useRef({})
     const ackedRef = useRef(new Set())
-    const macTimerRef = useRef(null)
+    const pendingSendsRef = useRef([])
+    const [queuedNote, setQueuedNote] = useState("")
+    const [preparing, setPreparing] = useState(false)
+    const [announce, setAnnounce] = useState("")
+    const [copiedKey, setCopiedKey] = useState("")
+    const [composerFocus, setComposerFocus] = useState(false)
+    const sheetRef = useRef(null)
+    const settingsRef = useRef(null)
+    const dialogReturnRef = useRef(null)
+    const sheetRef2 = useRef("")
+    const settingsOpenRef = useRef(false)
+    const navOpenRef = useRef(false)
+    const viewingRef = useRef(null)
+    sheetRef2.current = sheet
+    settingsOpenRef.current = showSettings
+    navOpenRef.current = navOpen
+    viewingRef.current = viewing
+    const announcedRef = useRef(null) // null until first runs snapshot is marked seen
+    // Announce finished answers to screen readers (terminal states only).
+    useEffect(() => {
+        const seen = announcedRef.current
+        const now = new Set()
+        let msg = ""
+        runs.forEach((r) =>
+            r.targets.forEach((t) => {
+                const st = r.results[t] && r.results[t].status
+                if (st === "done" || st === "error") {
+                    const k = r.id + ":" + t + ":" + st
+                    now.add(k)
+                    if (seen && !seen.has(k)) msg = NAME[t] + (st === "done" ? " finished answering." : " didn’t finish.")
+                }
+            }),
+        )
+        announcedRef.current = now
+        if (msg) setAnnounce(msg)
+    }, [runs])
+    const copyText = (key, text) => {
+        if (!navigator.clipboard) return
+        navigator.clipboard.writeText(text).then(
+            () => {
+                setCopiedKey(key)
+                setAnnounce("Copied.")
+                setTimeout(() => setCopiedKey((k) => (k === key ? "" : k)), 1600)
+            },
+            () => setAnnounce("Copy failed."),
+        )
+    }
+    // Sheets/settings: focus in on open, focus back on close.
+    useEffect(() => {
+        const el = showSettings ? settingsRef.current : sheet ? sheetRef.current : null
+        if (el) {
+            if (!dialogReturnRef.current) dialogReturnRef.current = document.activeElement
+            const first = el.querySelector("button, input, textarea, select, [tabindex]")
+            if (first) first.focus()
+        } else if (dialogReturnRef.current) {
+            const back = dialogReturnRef.current
+            dialogReturnRef.current = null
+            if (back && back.focus) back.focus()
+        }
+    }, [sheet, showSettings])
+    const promptRef = useRef("")
+    promptRef.current = prompt
+    const connectorsRef = useRef({})
+    connectorsRef.current = connectors
     const relayReady = !!(relayCfg.url && relayCfg.key && relayCfg.pass.length >= 8)
     relayReadyRef.current = relayReady // Restore saved choices and history (browser only).
     useEffect(() => {
@@ -628,8 +758,13 @@ export default function Roundtable(props) {
         if (Array.isArray(s.chats)) {
             setChats(s.chats)
             chatsRef.current = s.chats
+            // Reopen where you left off, so a follow-up keeps its chat context.
+            const last = typeof s.activeChat === "string" ? s.chats.find((c) => c.id === s.activeChat) : null
+            if (last) {
+                setActiveChat(last.id)
+                setActiveProject(last.projectId || "")
+            }
         }
-        // Opening Roundtable always starts on a new chat; past chats stay in the side list.
         if (typeof s.navCollapsed === "boolean") setNavCollapsed(s.navCollapsed)
         if (s.theme === "light" || s.theme === "dark") setTheme(s.theme)
         if (typeof s.ghToken === "string") setGhToken(s.ghToken)
@@ -648,11 +783,18 @@ export default function Roundtable(props) {
         if (typeof s.notes === "string") setNotes(s.notes)
         if (typeof s.useNotes === "boolean") setUseNotes(s.useNotes)
         if (Array.isArray(s.runs)) setRuns(s.runs)
-        if (s.relayCfg && typeof s.relayCfg === "object")
-            setRelayCfg((v) => ({
-                ...v,
-                ...s.relayCfg,
-            }))
+        setRelayCfg((v) => {
+            const saved = s.relayCfg && typeof s.relayCfg === "object" ? s.relayCfg : {}
+            const cfg = { ...v }
+            ;["url", "key", "pass", "hostId", "hostName", "clientId", "relayPick"].forEach((k) => {
+                if (typeof saved[k] === "string") cfg[k] = saved[k]
+            })
+            // Each Mac names itself once; the phone remembers which one it picked.
+            if (!cfg.hostId) cfg.hostId = newId()
+            if (!cfg.clientId) cfg.clientId = newId()
+            if (!cfg.hostName) cfg.hostName = "Mac \u00b7 " + cfg.hostId.slice(0, 4)
+            return cfg
+        })
         if (typeof s.hostMode === "boolean") setHostMode(s.hostMode)
         if (s.mode && MODES.some((m) => m.id === s.mode)) setMode(s.mode)
         if (s.modePicks && typeof s.modePicks === "object") setModePicks(s.modePicks)
@@ -783,7 +925,7 @@ export default function Roundtable(props) {
             if (!adoptRuns && !Array.isArray(s.chats) && !Array.isArray(s.projects)) return
             skipSaveRef.current = true
             if (adoptRuns) setRuns(s.runs)
-            if (Array.isArray(s.chats)) setChatsNow(() => s.chats)
+            if (Array.isArray(s.chats)) setChatsNow((cs) => mergeChats(cs, s.chats))
             if (Array.isArray(s.projects)) setProjectsNow(() => s.projects)
         }
         window.addEventListener("storage", onStorage)
@@ -843,6 +985,7 @@ export default function Roundtable(props) {
                 }
                 if (msg.text) patch.text = msg.text
                 if (msg.warning) patch.warning = msg.warning
+                if (typeof msg.chatUrl === "string" && msg.chatUrl) patch.chatUrl = msg.chatUrl
                 updateResult(msg.jobId, msg.provider, patch)
             } else if (msg.type === "done") {
                 updateResult(msg.jobId, msg.provider, {
@@ -1034,13 +1177,38 @@ export default function Roundtable(props) {
         },
         [chosenModel, modePicks, allowedModels, models],
     )
+    const isHost = hostMode && conn === "connected" && relayState === "open"
+    const isRemote = conn !== "connected" && relayReady
+    // Macs answering on the relay, most recently heard first. Online = heard
+    // from in the last 75 seconds (hosts announce every 30).
+    void hostTick
+    const onlineHosts = Object.keys(hosts)
+        .map((id) => ({ id, name: hosts[id].name || "Your Mac", lastSeen: hosts[id].lastSeen || 0 }))
+        .filter((h) => Date.now() - h.lastSeen < 75e3)
+        .sort((a, b) => b.lastSeen - a.lastSeen)
+    const pickedHost = relayCfg.relayPick ? hosts[relayCfg.relayPick] : null
+    const effectiveHost = onlineHosts.find((h) => h.id === relayCfg.relayPick) || onlineHosts[0] || null
+    const macOnline = !!effectiveHost
+    const effectiveHostRef = useRef(null)
+    effectiveHostRef.current = effectiveHost
+    const noteHost = useCallback((id, name) => {
+        if (!id) return
+        setHosts((prev) => ({ ...prev, [id]: { name: name || (prev[id] && prev[id].name) || "Your Mac", lastSeen: Date.now() } }))
+    }, [])
+    // Sweep so a Mac going offline updates the header/picker without new messages.
+    useEffect(() => {
+        if (!isRemote) return
+        const timer = setInterval(() => setHostTick((t) => t + 1), 15000)
+        return () => clearInterval(timer)
+    }, [isRemote])
     const startRun = useCallback(
         (text, shown, targets, fresh, opts) => {
             if (!targets.length || !text.trim()) return
             if (!portRef.current) connect()
             const port = portRef.current
             const relay = relayRef.current
-            const viaMac = !port && !!relay && relay.joined
+            const host = effectiveHostRef.current
+            const viaMac = !port && !!relay && relay.joined && !!host
             const id = (opts && (opts.id || opts.appendTo)) || newId()
             if (opts && opts.files && opts.files.length) fileDataRef.current[id] = opts.files.map((f) => f.data)
             const runMode = (opts && opts.mode) || "chat"
@@ -1064,13 +1232,15 @@ export default function Roundtable(props) {
                             text: "",
                             model: modelFor(t),
                             seen: seenAt[t],
+                            throughAt: opts && opts.through ? opts.through[t] : undefined,
+                            plannedAt: (opts && opts.plannedAt) || undefined,
                         }
                       : {
                             status: "error",
                             text: "",
                             model: modelFor(t),
                             error: relayReadyRef.current
-                                ? "Can’t reach the relay right now. Check your connection and try again."
+                                ? "Waiting for your Mac. Is it awake with Roundtable open in Chrome?"
                                 : "The Roundtable extension isn’t connected.",
                         }
             })
@@ -1095,6 +1265,7 @@ export default function Roundtable(props) {
                               projectId: (opts && opts.projectId) || "",
                               threadId: (opts && opts.threadId) || "",
                               remote: !!(opts && opts.remote),
+                              kind: (opts && opts.kind) || "send",
                               at: Date.now(),
                               targets,
                               results,
@@ -1169,10 +1340,16 @@ export default function Roundtable(props) {
                 // which site chat to resume (or start fresh), the project/thread
                 // this belongs to, and each AI's own prompt. Without it, phone
                 // messages land in whatever conversation the Mac last used.
+                runHostRef.current[id] = host.id
                 relay
                     .send({
                         t: "req",
                         id,
+                        to: host.id === "legacy" ? undefined : host.id,
+                        from: relayCfgRef.current.clientId,
+                        kind: (opts && opts.kind) || "send",
+                        through: (opts && opts.through) || {},
+                        plannedAt: (opts && opts.plannedAt) || undefined,
                         prompt: text,
                         shown,
                         body: (opts && opts.body) || shown,
@@ -1203,7 +1380,7 @@ export default function Roundtable(props) {
                         targets.forEach((t) =>
                             updateResultIf(id, t, "queued", {
                                 status: "error",
-                                error: "Couldn’t reach your Mac through the relay. Check the relay settings and try again.",
+                                error: "Couldn’t reach " + host.name + " through the relay. Check the relay settings and try again.",
                             }),
                         )
                     })
@@ -1212,7 +1389,7 @@ export default function Roundtable(props) {
                     targets.forEach((t) =>
                         updateResultIf(id, t, "queued", {
                             status: "error",
-                            error: "Your Mac didn’t answer. Is it awake with Roundtable open in Chrome?",
+                            error: host.name + " didn’t answer. Is it awake with Roundtable open in Chrome?",
                         }),
                     )
                 }, 15e3)
@@ -1220,23 +1397,48 @@ export default function Roundtable(props) {
         },
         [pickFor, homeUrls, connect, updateResultIf],
     )
-    const isHost = hostMode && conn === "connected" && relayState === "open"
-    const isRemote = conn !== "connected" && relayReady
     runsRef.current = runs
-    const markMac = () => {
-        setMacOnline(true)
-        clearTimeout(macTimerRef.current)
-        macTimerRef.current = setTimeout(() => setMacOnline(false), 75e3)
-    }
     relayOnMsgRef.current = (m) => {
         const relay = relayRef.current
         if (!m || !m.t || !relay) return
+        const cfg = relayCfgRef.current
         if (hostMode && connRef.current === "connected") {
+            // Host side: only answer messages addressed to this Mac (or unaddressed,
+            // from an older phone). Two Macs on one relay must never both run a request.
+            const forMe = !m.to || m.to === cfg.hostId
             if (m.t === "ping") {
-                relay.send({
-                    t: "pong",
-                })
+                if (!forMe) return
+                relay.send({ t: "pong", hostId: cfg.hostId, hostName: cfg.hostName, to: m.from || undefined })
+            } else if (m.t === "connReq" && typeof m.id === "string" && NAME[m.provider]) {
+                if (!forMe) return
+                request({ type: "listConnectors", provider: m.provider })
+                    .then((res) =>
+                        relay.send({
+                            t: "connRes",
+                            id: m.id,
+                            provider: m.provider,
+                            to: m.from || undefined,
+                            hostId: cfg.hostId,
+                            hostName: cfg.hostName,
+                            ok: !!(res && res.ok),
+                            data: res && res.data,
+                            error: res && res.error,
+                        }),
+                    )
+                    .catch((e) =>
+                        relay.send({
+                            t: "connRes",
+                            id: m.id,
+                            provider: m.provider,
+                            to: m.from || undefined,
+                            hostId: cfg.hostId,
+                            hostName: cfg.hostName,
+                            ok: false,
+                            error: (e && e.message) || "Couldn’t read connectors.",
+                        }),
+                    )
             } else if (m.t === "req" && typeof m.id === "string" && typeof m.prompt === "string" && Array.isArray(m.targets)) {
+                if (!forMe) return
                 const models = {}
                 const targets = []
                 m.targets.forEach((x) => {
@@ -1248,17 +1450,15 @@ export default function Roundtable(props) {
                 // Only ack a request we can actually run; acking first left the
                 // phone queued forever on an invalid/empty request.
                 if (!targets.length || !m.prompt.trim()) return
-                relay.send({
-                    t: "ack",
-                    id: m.id,
-                })
+                relay.send({ t: "ack", id: m.id, hostId: cfg.hostId, hostName: cfg.hostName, to: m.from || undefined })
                 if (remoteRuns.current.has(m.id)) return
                 remoteRuns.current.add(m.id)
+                if (typeof m.from === "string") remoteClientRef.current[m.id] = m.from
                 const perTarget =
                     m.perTarget && typeof m.perTarget === "object"
                         ? Object.fromEntries(
                               targets
-                                  .filter((t) => m.perTarget[t] && typeof m.perTarget[t].prompt === "string")
+                                  .filter((t) => m.perTarget[t] && typeof m.perTarget[t].prompt === "string" && m.perTarget[t].prompt.trim())
                                   .map((t) => [
                                       t,
                                       {
@@ -1269,6 +1469,24 @@ export default function Roundtable(props) {
                                   ]),
                           )
                         : null
+                if (!perTarget || !targets.every((t) => perTarget[t])) {
+                    // No complete per-AI plan: never guess and continue whatever tab
+                    // is open — that is how phone messages landed in wrong chats.
+                    targets.forEach((t) =>
+                        relay.send({
+                            t: "res",
+                            id: m.id,
+                            provider: t,
+                            to: m.from || undefined,
+                            hostId: cfg.hostId,
+                            hostName: cfg.hostName,
+                            status: "error",
+                            text: "",
+                            error: "Your phone sent an incomplete request, so nothing was sent. Reload Roundtable on your phone and try again.",
+                        }),
+                    )
+                    return
+                }
                 startRun(m.prompt, typeof m.shown === "string" ? m.shown : m.prompt, targets, !!m.fresh, {
                     id: m.id,
                     models,
@@ -1277,37 +1495,67 @@ export default function Roundtable(props) {
                     threadId: typeof m.threadId === "string" ? m.threadId : "",
                     projectId: typeof m.projectId === "string" ? m.projectId : "",
                     seen: m.seen && typeof m.seen === "object" ? m.seen : {},
+                    through: m.through && typeof m.through === "object" ? m.through : {},
+                    plannedAt: typeof m.plannedAt === "number" ? m.plannedAt : undefined,
+                    kind: typeof m.kind === "string" ? m.kind : "send",
                     remote: true,
-                    perTarget: perTarget && targets.every((t) => perTarget[t]) ? perTarget : null,
+                    perTarget,
                 })
             } else if (m.t === "sync" && Array.isArray(m.ids)) {
+                if (!forMe) return
                 m.ids.forEach((id) => {
                     if (!remoteRuns.current.has(id)) return
+                    if (typeof m.from === "string") remoteClientRef.current[id] = m.from
                     Object.keys(sentRef.current).forEach((k) => {
                         if (k.indexOf(id + ":") === 0) delete sentRef.current[k]
                     })
                 })
             }
         } else if (connRef.current !== "connected") {
+            const forMe = !m.to || m.to === cfg.clientId
             if (m.t === "pong") {
-                markMac()
-            } else if (m.t === "ack" && typeof m.id === "string") {
+                if (!forMe) return
+                noteHost(typeof m.hostId === "string" && m.hostId ? m.hostId : "legacy", typeof m.hostName === "string" ? m.hostName : "Your Mac")
+            } else if (m.t === "connRes" && typeof m.id === "string") {
+                if (!forMe) return
+                const pending = pendingConnRef.current[m.id]
+                if (pending) {
+                    delete pendingConnRef.current[m.id]
+                    pending.resolve(m)
+                }
+            } else if ((m.t === "ack" || m.t === "res") && typeof m.id === "string") {
+                if (!forMe) return
+                // Pinned at send time: only the Mac this run was sent to may answer it.
+                const pinned = runHostRef.current[m.id]
+                if (pinned === "legacy" ? !!m.hostId : pinned && m.hostId !== pinned) return
+                if (m.hostId) noteHost(m.hostId, typeof m.hostName === "string" ? m.hostName : undefined)
                 ackedRef.current.add(m.id)
-                markMac()
-            } else if (m.t === "res" && typeof m.id === "string" && typeof m.provider === "string") {
-                ackedRef.current.add(m.id)
-                markMac()
-                updateResult(m.id, m.provider, {
-                    status: m.status,
-                    text: m.text || "",
-                    warning: m.warning || undefined,
-                    error: m.error || undefined,
-                    chatUrl: typeof m.chatUrl === "string" && m.chatUrl ? m.chatUrl : undefined,
-                    media: Array.isArray(m.media) && m.media.length ? m.media : undefined,
-                })
+                if (m.t === "res" && typeof m.provider === "string" && NAME[m.provider])
+                    updateResult(m.id, m.provider, {
+                        status: m.status,
+                        text: m.text || "",
+                        warning: m.warning || undefined,
+                        error: m.error || undefined,
+                        chatUrl: typeof m.chatUrl === "string" && m.chatUrl ? m.chatUrl : undefined,
+                        media: Array.isArray(m.media) && m.media.length ? m.media : undefined,
+                        heardAt: Date.now(),
+                    })
             }
         }
-    } // iMac side: pass progress on remote requests back to the phone.
+    }
+    // Host side: announce this Mac when it starts answering, then every 30s,
+    // so the phone can list it and tell when it goes offline.
+    useEffect(() => {
+        if (!isHost) return
+        const announce = () => {
+            const relay = relayRef.current
+            const cfg = relayCfgRef.current
+            if (relay && cfg.hostId) relay.send({ t: "pong", hostId: cfg.hostId, hostName: cfg.hostName })
+        }
+        announce()
+        const timer = setInterval(announce, 3e4)
+        return () => clearInterval(timer)
+    }, [isHost, relayCfg.hostId, relayCfg.hostName])
     useEffect(() => {
         if (!isHost) return
         const timer = setInterval(() => {
@@ -1345,6 +1593,9 @@ export default function Roundtable(props) {
                         t: "res",
                         id: run.id,
                         provider: t,
+                        to: remoteClientRef.current[run.id] || undefined,
+                        hostId: relayCfgRef.current.hostId,
+                        hostName: relayCfgRef.current.hostName,
                         status: r.status,
                         text: r.text,
                         warning: r.warning,
@@ -1356,27 +1607,24 @@ export default function Roundtable(props) {
             })
         }, 1500)
         return () => clearInterval(timer)
-    }, [isHost]) // Phone side: check the Mac is there, and catch up after a reconnect.
+    }, [isHost])
+    // Phone side: ask which Macs are there, and catch up after a reconnect.
+    // Sync goes only to the Mac each busy run was pinned to.
     useEffect(() => {
         if (!isRemote || relayState !== "open") return
         const relay = relayRef.current
         if (!relay) return
-        const busy = runsRef.current.filter((r) => r.targets.some((t) => isBusy(r.results[t].status))).map((r) => r.id)
-        relay.send({
-            t: "ping",
-        })
-        if (busy.length)
-            relay.send({
-                t: "sync",
-                ids: busy,
+        const from = relayCfgRef.current.clientId
+        relay.send({ t: "ping", from })
+        const byHost = {}
+        runsRef.current
+            .filter((r) => r.targets.some((t) => isBusy(r.results[t].status)))
+            .forEach((r) => {
+                const h = runHostRef.current[r.id] || "legacy"
+                ;(byHost[h] = byHost[h] || []).push(r.id)
             })
-        const timer = setInterval(
-            () =>
-                relay.send({
-                    t: "ping",
-                }),
-            3e4,
-        )
+        Object.keys(byHost).forEach((h) => relay.send({ t: "sync", ids: byHost[h], to: h === "legacy" ? undefined : h, from }))
+        const timer = setInterval(() => relay.send({ t: "ping", from: relayCfgRef.current.clientId }), 3e4)
         return () => clearInterval(timer)
     }, [isRemote, relayState])
     // An AI is offline when the extension isn't reachable or the AI's site says you're signed out.
@@ -1390,9 +1638,9 @@ export default function Roundtable(props) {
             : NAME[id] + " is signed out. Click to open it and sign in."
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.11.0")
+    const hasNew = newerOrSame(extVersion, "0.12.0")
     const reachable = conn === "connected" || (isRemote && relayState === "open" && macOnline)
-    const canSend = reachable && filesPending === 0 && (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
+    const canSend = reachable && !preparing && filesPending === 0 && (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
     // send a sign of life every 20 seconds, so three quiet minutes means it was lost.
     // Older versions send none, so wait for their own 15-minute limit instead.
@@ -1557,28 +1805,50 @@ export default function Roundtable(props) {
         if (loose.length) setRuns((rs) => rs.map((r) => (r.threadId ? r : { ...r, threadId: fix[r.projectId || ""].id })))
     }, [loaded])
 
-    // What each AI is sent. A new chat starts a new chat on each site; later messages
-    // carry on that same site chat. In a project, each AI also gets the project log:
-    // all of it on a new site chat, or only the entries it hasn't seen yet.
-    const plan = (body, runMode, targets, hasFiles, proj, ch) => {
+    // What each AI is sent, so every question carries its chat/project context.
+    // Resuming the AI's own site chat: it already has what it was sent, so it
+    // gets only the project-log entries and chat turns it hasn't seen. Starting
+    // fresh on a site: it gets the project log and the chat transcript so far.
+    // Attaching files no longer forces a fresh site chat.
+    const plan = (body, runMode, targets, hasFiles, proj, ch, opts) => {
+        const o = opts || {}
+        const history = (o.historyRuns || []).slice().sort((a, b) => (a.at || 0) - (b.at || 0))
+        const plannedAt = Date.now()
         const base = MODE_PREFIX[runMode] + body
         const perTarget = {}
         const seen = {}
+        const through = {}
         const count = proj ? entryCount(proj) : 0
+        const scale = isRemote ? 0.5 : 1 // relay messages are small: halve context from the phone
+        const mediaMode = runMode === "image" || runMode === "video" || runMode === "gif"
         targets.forEach((t) => {
             const site = ch && ch.site ? ch.site[t] : null
-            const resume = !hasFiles && !!(site && site.url)
-            const ctx = proj ? contextFor(proj.log, resume ? site.seen || 0 : null) : ""
+            const url = chatLink(site && site.url, t)
+            const resume = !!url
+            const missing = history.filter((r) => {
+                const got = (r.targets || []).includes(t) && r.results && r.results[t] && r.results[t].status === "done"
+                if (got) return false
+                if (site && site.throughAt && (r.at || 0) <= site.throughAt) return false
+                return true
+            })
+            const logCtx = proj ? contextFor(proj.log, resume ? (site && site.seen) || 0 : null, Math.round(7000 * scale)) : ""
+            const transcriptLimit = Math.round((mediaMode ? 3000 : proj ? (resume ? 8000 : 7000) : resume ? 8000 : 12000) * scale)
+            const transcript = resume
+                ? missing.length
+                    ? chatContext(missing, { limit: transcriptLimit, title: ch && ch.title, mode: runMode, delta: true })
+                    : ""
+                : chatContext(history, { limit: transcriptLimit, title: ch && ch.title, mode: runMode })
+            const blocks = [logCtx, transcript].filter(Boolean)
             perTarget[t] = {
-                prompt: (ctx ? ctx + "\n\n---\n\n" : "") + base + (proj ? LOG_ASK : ""),
-                chatUrl: resume ? site.url : "",
+                prompt: (blocks.length ? blocks.join("\n\n---\n\n") + "\n\n---\n\n" : "") + base + (proj ? LOG_ASK : ""),
+                chatUrl: resume ? url : "",
                 newChat: !resume,
             }
             seen[t] = count
+            through[t] = typeof o.throughAt === "number" ? o.throughAt : plannedAt
         })
-        // The phone relay sends one text to every AI, so it always carries the whole log.
-        const text = proj ? contextFor(proj.log, null) + "\n\n---\n\n" + base + LOG_ASK : base
-        return { text, perTarget, seen }
+        const text = targets.length ? perTarget[targets[0]].prompt : base
+        return { text, perTarget, seen, through, plannedAt }
     }
     const newChatFor = (projectId, title) => {
         const at = Date.now()
@@ -1631,49 +1901,139 @@ export default function Roundtable(props) {
             return path
         })
     }
+    const historyFor = (threadId, beforeAt, exceptId) =>
+        runsRef.current
+            .filter((r) => r.threadId === threadId && r.id !== exceptId && (beforeAt == null || (r.at || 0) < beforeAt))
+            .slice()
+            .sort((a, b) => (a.at || 0) - (b.at || 0))
+    // A target with an answer still coming and no saved site chat yet: sending
+    // now would fork it into a second site chat and lose the first exchange.
+    const forkBusy = (ch, targets) =>
+        !ch
+            ? []
+            : targets.filter(
+                  (t) =>
+                      !chatLink(ch.site && ch.site[t] && ch.site[t].url, t) &&
+                      runsRef.current.some(
+                          (r) => r.threadId === ch.id && (r.targets || []).includes(t) && r.results[t] && isBusy(r.results[t].status),
+                      ),
+              )
+    const executeSend = async (item) => {
+        let ch = chatsRef.current.find((c) => c.id === item.threadId) || item.chat || null
+        let proj = ch && ch.projectId ? projectsRef.current.find((x) => x.id === ch.projectId) || null : null
+        if (proj && proj.repo && ghToken) {
+            // Fresh log before planning, but never hang the composer on GitHub.
+            setPreparing(true)
+            try {
+                await Promise.race([refreshLog(proj, true), new Promise((r) => setTimeout(r, 3000))])
+            } catch (e) {}
+            setPreparing(false)
+            proj = projectsRef.current.find((x) => x.id === proj.id) || proj
+            ch = chatsRef.current.find((c) => c.id === item.threadId) || ch
+        }
+        // Queued sends recompute history at release, so the answer they waited for is included.
+        const history = item.kind === "send" ? historyFor(item.threadId) : item.historyRuns || historyFor(item.threadId, item.beforeAt, item.exceptId)
+        const p = plan(item.body, item.mode, item.targets, item.files.length > 0, proj, ch, {
+            kind: item.kind,
+            historyRuns: history,
+            throughAt: item.throughAt,
+        })
+        const paths = proj && proj.repo && ghToken && item.files.length ? uploadFiles(proj, item.files) : []
+        if (ch) patchChat(ch.id, (c) => ({ ...c, updatedAt: Date.now() }))
+        startRun(p.text, item.shown, item.targets, false, {
+            mode: item.mode,
+            files: item.files,
+            paths,
+            body: item.body,
+            projectId: proj ? proj.id : item.projectId || "",
+            threadId: item.threadId,
+            perTarget: p.perTarget,
+            seen: p.seen,
+            through: p.through,
+            plannedAt: p.plannedAt,
+            kind: item.kind,
+            appendTo: item.appendTo,
+        })
+        if (item.appendTo) setTabFor((m) => ({ ...m, [item.appendTo]: item.targets[0] }))
+    }
+    const queueOrSend = (item) => {
+        const ch = chatsRef.current.find((c) => c.id === item.threadId) || item.chat || null
+        const busy = forkBusy(ch, item.targets)
+        if (busy.length) {
+            pendingSendsRef.current = pendingSendsRef.current.concat([item])
+            setQueuedNote(
+                "Queued \u2014 will send when " +
+                    busy.map((t) => NAME[t]).join(", ") +
+                    (busy.length > 1 ? " finish" : " finishes") +
+                    " the first answer, so this chat keeps its context.",
+            )
+            return true
+        }
+        executeSend(item)
+        return false
+    }
+    // Release queued sends once their AI's first answer (and site chat) lands.
+    useEffect(() => {
+        if (!pendingSendsRef.current.length) return
+        const ready = []
+        const waiting = []
+        pendingSendsRef.current.forEach((item) => {
+            const ch = chatsRef.current.find((c) => c.id === item.threadId) || item.chat || null
+            if (forkBusy(ch, item.targets).length) waiting.push(item)
+            else ready.push(item)
+        })
+        if (!ready.length) return
+        pendingSendsRef.current = waiting
+        if (!waiting.length) setQueuedNote("")
+        ready.forEach((item) => executeSend(item))
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [runs])
     const send = () => {
         if (!canSend) return
         const body = prompt.trim() || "Please look at the attached file" + (files.length > 1 ? "s." : ".")
         const ch = chat || newChatFor(project ? project.id : "", body)
-        const proj = ch.projectId ? projects.find((p) => p.id === ch.projectId) || null : null
-        const p = plan(body, mode, activeTargets, files.length > 0, proj, ch)
-        const paths = proj && proj.repo && ghToken && files.length ? uploadFiles(proj, files) : []
-        patchChat(ch.id, (c) => ({ ...c, updatedAt: Date.now() }))
-        startRun(p.text, body, activeTargets, false, {
-            mode,
-            files,
-            paths,
+        const item = {
+            kind: "send",
             body,
-            projectId: proj ? proj.id : "",
+            shown: body,
+            mode,
+            targets: activeTargets,
+            files,
             threadId: ch.id,
-            perTarget: p.perTarget,
-            seen: p.seen,
-        })
-        setPrompt("")
+            chat: ch,
+            projectId: ch.projectId || "",
+            historyRuns: historyFor(ch.id),
+        }
+        queueOrSend(item)
+        // Cleared once the send is queued or started; executeSend captured the
+        // body/files, and preparing only gates the next send.
+        if (promptRef.current === prompt) setPrompt("")
         setFiles([])
         setFileNote("")
     }
     const runContext = (run) => {
-        const ch = chats.find((c) => c.id === run.threadId) || null
-        const proj = run.projectId ? projects.find((x) => x.id === run.projectId) || null : null
+        const ch = chatsRef.current.find((c) => c.id === run.threadId) || null
+        const proj = run.projectId ? projectsRef.current.find((x) => x.id === run.projectId) || null : null
         return { proj, ch }
     }
     // Sends the same message to one more AI and shows its answer as a new tab.
+    // It gets the chat as it was before this message, so it has the same context.
     const askAnother = (run, t) => {
-        const { proj, ch } = runContext(run)
-        const runMode = run.mode || "chat"
-        const body = run.body || run.shown
-        const p = plan(body, runMode, [t], false, proj, ch)
-        startRun(p.text, run.shown, [t], false, {
-            mode: runMode,
-            body,
-            projectId: run.projectId || "",
+        const { ch } = runContext(run)
+        queueOrSend({
+            kind: "also",
+            body: run.body || run.shown,
+            shown: run.shown,
+            mode: run.mode || "chat",
+            targets: [t],
+            files: [],
             threadId: run.threadId || "",
-            perTarget: p.perTarget,
-            seen: p.seen,
+            chat: ch,
+            projectId: run.projectId || "",
             appendTo: run.id,
+            historyRuns: historyFor(run.threadId, run.at, run.id),
+            throughAt: run.at,
         })
-        setTabFor((m) => ({ ...m, [run.id]: t }))
     }
     const shownText = (run, t) => {
         const r = run.results[t]
@@ -1684,19 +2044,24 @@ export default function Roundtable(props) {
         const text =
             "Here is " +
             NAME[from] +
-            "’s answer to this question:\n\n“" +
+            "\u2019s answer to this question:\n\n\u201c" +
             (run.body || run.shown) +
-            "”\n\n---\n\n" +
+            "\u201d\n\n---\n\n" +
             answer +
             "\n\n---\n\nReview it. Point out anything wrong or missing, then give an improved answer."
-        const { proj, ch } = runContext(run)
-        const p = plan(text, "chat", [to], false, proj, ch)
-        startRun(p.text, "Review " + NAME[from] + "’s answer → " + NAME[to], [to], false, {
+        const { ch } = runContext(run)
+        queueOrSend({
+            kind: "review",
             body: text,
-            projectId: run.projectId || "",
+            shown: "Review " + NAME[from] + "\u2019s answer \u2192 " + NAME[to],
+            mode: "chat",
+            targets: [to],
+            files: [],
             threadId: run.threadId || "",
-            perTarget: p.perTarget,
-            seen: p.seen,
+            chat: ch,
+            projectId: run.projectId || "",
+            historyRuns: historyFor(run.threadId, run.at, run.id),
+            throughAt: run.at,
         })
     }
 
@@ -1794,19 +2159,40 @@ export default function Roundtable(props) {
         runs.forEach((run) => {
             run.targets.forEach((t) => {
                 const r = run.results[t]
-                if (!r || r.status !== "done") return
-                // Remember each AI's chat on its site, so this Roundtable chat carries on there.
-                if (!r.siteSaved && run.threadId) {
-                    const url = chatLink(r.chatUrl, t)
-                    patchChat(run.threadId, (c) => {
-                        const prev = (c.site || {})[t] || {}
-                        // "seen" is how many log entries this AI had been given, so next time it gets only newer ones.
-                        const seen = typeof r.seen === "number" ? r.seen : prev.seen || 0
-                        return { ...c, site: { ...(c.site || {}), [t]: { url: url || prev.url || "", seen } } }
-                    })
-                    updateResult(run.id, t, { siteSaved: true })
+                if (!r) return
+                // Remember each AI's chat on its site as soon as we know it
+                // (progress, done or error), so the next question resumes it.
+                const terminal = r.status === "done" || r.status === "error"
+                if (run.threadId && (terminal || r.chatUrl)) {
+                    const key = r.status + ":" + (r.chatUrl || "") + ":" + (r.plannedAt || run.at)
+                    if (r.siteSavedKey !== key) {
+                        const url = chatLink(r.chatUrl, t)
+                        const planned = r.plannedAt || run.at || 0
+                        patchChat(run.threadId, (c) => {
+                            const prev = (c.site || {})[t] || {}
+                            if (prev.updatedAt && planned < prev.updatedAt) return c // older plan must not overwrite newer
+                            const nextUrl = url || prev.url || ""
+                            const same = nextUrl === (prev.url || "")
+                            const seen =
+                                typeof r.seen === "number" ? (same ? Math.max(prev.seen || 0, r.seen) : r.seen) : prev.seen || 0
+                            const throughAt =
+                                typeof r.throughAt === "number"
+                                    ? same
+                                        ? Math.max(prev.throughAt || 0, r.throughAt)
+                                        : r.throughAt
+                                    : prev.throughAt || 0
+                            if (nextUrl === (prev.url || "") && seen === (prev.seen || 0) && throughAt === (prev.throughAt || 0))
+                                return c
+                            return {
+                                ...c,
+                                site: { ...(c.site || {}), [t]: { url: nextUrl, seen, throughAt, updatedAt: planned } },
+                            }
+                        })
+                        updateResult(run.id, t, { siteSaved: true, siteSavedKey: key })
+                    }
                 }
-                if (run.projectId && !r.logged && !r.logging && !r.logError) {
+                // The phone that asked logs the answer; a host Mac must not log it too.
+                if (r.status === "done" && run.projectId && !run.remote && !r.logged && !r.logging && !r.logError) {
                     updateResult(run.id, t, { logging: true })
                     logAnswer(run, t, r)
                 }
@@ -1883,14 +2269,14 @@ export default function Roundtable(props) {
         }
         setProjBusy(false)
     }
-    const refreshLog = async (proj) => {
+    const refreshLog = async (proj, quiet) => {
         if (!proj.repo || !ghToken) return
-        setProjNote("")
+        if (!quiet) setProjNote("")
         try {
             const cur = await readLog(ghToken, proj.repo)
             setProjectsNow((ps) => ps.map((p) => (p.id === proj.id ? { ...p, log: cur.text || p.log, sha: cur.sha } : p)))
         } catch (e) {
-            setProjNote(e.message || String(e))
+            if (!quiet) setProjNote(e.message || String(e))
         }
     }
     const moveToGitHub = async (proj) => {
@@ -1919,35 +2305,132 @@ export default function Roundtable(props) {
 
     // ---------- Connectors ----------
     // The extension opens each site's own connectors page in a background tab and
-    // reads the list. It only reads: nothing is connected or removed.
+    // reads the list. It only reads: nothing is connected or removed. From the
+    // phone, the check runs on the picked Mac through the relay.
     const canReadConnectors = conn === "connected" && newerOrSame(extVersion, "0.5.0")
-    const checkConnectors = async (p) => {
-        setConnBusy((b) => ({ ...b, [p]: true }))
-        let res
-        try {
-            res = await request({ type: "listConnectors", provider: p })
-        } catch (e) {
-            res = { ok: false, error: e.message || String(e) }
-        } finally {
-            setConnBusy((b) => ({ ...b, [p]: false }))
-        }
+    const canCheckConnectors = canReadConnectors || (isRemote && relayState === "open" && !!effectiveHost)
+    const applyConnectorResult = (p, res, sourceName) => {
+        const data = (res && res.data) || {}
+        const items = normaliseConnectors(data.items)
+        const note = String(data.note || (res && res.note) || "")
+        const finalUrl = String(data.finalUrl || "")
+        const signedOut = data.signedIn === false || /\/(login|signin|sign-in)/i.test(finalUrl)
+        const scopeMissing = data.scopeFound === false
+        const unreadable = p === "muse" && (!res || !res.ok || /not readable|can.t read|cannot read|may not list|no list/i.test(note + " " + ((res && res.error) || "")))
         setConnectors((c) => {
-            if (res && res.ok) {
-                const items = (Array.isArray(res.data && res.data.items) ? res.data.items : []).slice(0, 80).map((i) => ({
-                    name: String((i && i.name) || "").slice(0, 60),
-                    state: i && (i.state === "on" || i.state === "off") ? i.state : "listed",
-                }))
+            const prev = c[p] || { items: [], at: 0 }
+            const keep = prev.items && prev.items.length ? prev.items : []
+            if (res && res.ok && items.length)
+                return { ...c, [p]: { items, note, error: "", at: Date.now(), sourceName: sourceName || "", unreadable: false } }
+            if (signedOut)
                 return {
                     ...c,
-                    [p]: { items: items.filter((i) => i.name), note: String((res.data && res.data.note) || ""), at: Date.now() },
+                    [p]: {
+                        items: keep,
+                        note: "",
+                        error: "Signed out on " + NAME[p] + " \u2014 open it and sign in, then check again.",
+                        at: prev.at || 0,
+                        sourceName: prev.sourceName || "",
+                        unreadable,
+                    },
                 }
-            }
+            if (res && res.ok && !items.length)
+                return {
+                    ...c,
+                    [p]: {
+                        items: keep,
+                        note: keep.length
+                            ? "Couldn\u2019t refresh \u2014 showing the last checked list." + (note ? " " + note : "")
+                            : note || (scopeMissing ? "Couldn\u2019t find the connectors list on " + NAME[p] + "\u2019s page." : "No connectors found on the page."),
+                        error: "",
+                        at: keep.length ? prev.at || 0 : Date.now(),
+                        sourceName: keep.length ? prev.sourceName || "" : sourceName || "",
+                        unreadable,
+                    },
+                }
             return {
                 ...c,
-                [p]: { items: (c[p] && c[p].items) || [], error: (res && res.error) || "Couldn’t read connectors.", at: Date.now() },
+                [p]: {
+                    items: keep,
+                    note: keep.length ? "Couldn\u2019t refresh \u2014 showing the last checked list." : "",
+                    error: (res && res.error) || note || "Couldn\u2019t read connectors.",
+                    at: prev.at || 0,
+                    sourceName: prev.sourceName || "",
+                    unreadable,
+                },
             }
         })
     }
+    const checkConnectors = async (p) => {
+        if (connBusy[p]) return
+        setConnBusy((b) => ({ ...b, [p]: true }))
+        try {
+            if (canReadConnectors) {
+                const res = await request({ type: "listConnectors", provider: p })
+                applyConnectorResult(p, res, "")
+            } else if (isRemote && relayRef.current && effectiveHostRef.current) {
+                const host = effectiveHostRef.current
+                const id = newId()
+                const res = await new Promise((resolve) => {
+                    const timer = setTimeout(() => {
+                        delete pendingConnRef.current[id]
+                        resolve({ ok: false, error: host.name + " didn\u2019t answer the connectors check." })
+                    }, 15e4)
+                    pendingConnRef.current[id] = {
+                        provider: p,
+                        resolve: (m) => {
+                            clearTimeout(timer)
+                            resolve(m)
+                        },
+                    }
+                    relayRef.current
+                        .send({
+                            t: "connReq",
+                            id,
+                            provider: p,
+                            to: host.id === "legacy" ? undefined : host.id,
+                            from: relayCfgRef.current.clientId,
+                        })
+                        .then((ok) => {
+                            if (!ok) {
+                                clearTimeout(timer)
+                                delete pendingConnRef.current[id]
+                                resolve({ ok: false, error: "Couldn\u2019t reach " + host.name + " through the relay." })
+                            }
+                        })
+                })
+                applyConnectorResult(p, res, host.name)
+            }
+        } catch (e) {
+            applyConnectorResult(p, { ok: false, error: (e && e.message) || String(e) }, "")
+        } finally {
+            setConnBusy((b) => ({ ...b, [p]: false }))
+        }
+    }
+    const checkAllConnectors = async () => {
+        for (const p of PROVIDERS) {
+            if (connectorsRef.current[p.id] && connectorsRef.current[p.id].unreadable) continue
+            await checkConnectors(p.id)
+        }
+    }
+    // Opening the sheet checks anything never checked or over a day old.
+    const autoConnRef = useRef(false)
+    useEffect(() => {
+        if (sheet !== "connectors") {
+            autoConnRef.current = false
+            return
+        }
+        if (!canCheckConnectors || autoConnRef.current) return
+        autoConnRef.current = true
+        ;(async () => {
+            for (const p of PROVIDERS) {
+                const c = connectorsRef.current[p.id]
+                if (c && c.unreadable) continue
+                if (!c || !c.at || Date.now() - c.at > 24 * 3600e3) await checkConnectors(p.id)
+            }
+        })()
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sheet, canCheckConnectors])
     // Pick any mix of AIs. Several picked means one reply with a tab for each.
     const toggle = (id) => setSelected((s) => ({ ...s, [id]: !s[id] })) // ---------- UI ----------
     const pill = (on) => ({
@@ -1967,7 +2450,10 @@ export default function Roundtable(props) {
         border: "1px solid transparent",
         color: C.muted,
         borderRadius: 999,
-        padding: "6px 10px",
+        padding: "9px 14px",
+        minHeight: 36,
+        boxSizing: "border-box",
+        justifyContent: "center",
         fontSize: 12,
         fontWeight: 500,
         cursor: "pointer",
@@ -1983,11 +2469,11 @@ export default function Roundtable(props) {
     }
     const sheetStyle = (w) => ({
         position: "absolute",
-        top: narrow ? 54 : 62,
+        ...(narrow ? { bottom: 8, left: 8 } : { top: 62 }),
         right: narrow ? 8 : 16,
         width: narrow ? "calc(100% - 16px)" : w,
-        maxWidth: "calc(100% - 32px)",
-        maxHeight: "calc(100% - 80px)",
+        maxWidth: narrow ? "calc(100% - 16px)" : "calc(100% - 32px)",
+        maxHeight: narrow ? "85%" : "calc(100% - 80px)",
         overflowY: "auto",
         background: C.surface,
         border: 0,
@@ -2003,7 +2489,7 @@ export default function Roundtable(props) {
     const helpText = { color: C.muted, fontSize: 12, lineHeight: 1.5 }
     const sheetTitle = (title, extra) => (
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-            <div style={{ fontWeight: 600, fontSize: 16, fontFamily: HEAD, letterSpacing: "-0.01em" }}>{title}</div>
+            <h2 style={{ fontWeight: 600, fontSize: 16, fontFamily: HEAD, letterSpacing: "-0.01em", margin: 0 }}>{title}</h2>
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                 {extra}
                 <button className="airt-btn" style={smallBtn} onClick={() => setSheet("")}>
@@ -2026,25 +2512,30 @@ export default function Roundtable(props) {
         return (
             <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
                 <div
-                    className="airt-scroll"
                     style={{
                         padding: "14px 16px 10px",
-                        whiteSpace: "pre-wrap",
-                        lineHeight: 1.6,
-                        maxHeight: 560,
-                        overflowY: "auto",
+                        fontSize: 15,
+                        lineHeight: 1.65,
                         overflowWrap: "anywhere",
                         color: text ? C.text : C.faint,
                     }}
                 >
-                    {text ||
-                        (r.status === "error"
-                            ? r.error || "Didn’t finish."
-                            : r.status === "done"
-                              ? r.media && r.media.length
-                                  ? ""
-                                  : "The reply came back empty. Open the chat on " + NAME[t] + " to check."
-                              : "…")}
+                    {text ? (
+                        <AnswerText text={text} />
+                    ) : r.status === "error" ? (
+                        r.error || "Didn’t finish."
+                    ) : r.status === "done" ? (
+                        r.media && r.media.length ? (
+                            ""
+                        ) : (
+                            "The reply came back empty. Open the chat on " + NAME[t] + " to check."
+                        )
+                    ) : (
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 9, color: C.muted }}>
+                            <Block size={18} state="thinking" />
+                            {STATUS_LABEL[r.status] || "Working…"}
+                        </span>
+                    )}
                 </div>
                 {text && r.status === "error" && r.error && (
                     <div style={{ padding: "0 16px 8px", fontSize: 12, color: C.red }}>{r.error}</div>
@@ -2077,7 +2568,7 @@ export default function Roundtable(props) {
                             </div>
                         )
                     })()}
-                {r.warning && <div style={{ padding: "0 16px 8px", fontSize: 12, color: C.amber }}>{r.warning}</div>}
+                {r.warning && <div style={{ padding: "0 16px 8px", fontSize: 12, color: C.muted }}>{r.warning}</div>}
                 <div
                     style={{
                         display: "flex",
@@ -2097,16 +2588,32 @@ export default function Roundtable(props) {
                         <AiLogo id={t} size={16} />
                         <span style={{ color: C.text, fontWeight: 550 }}>{r.model && r.model !== "Auto" ? r.model : "Auto"}</span>
                     </span>
-                    {r.status !== "done" && (
+                    {r.status === "done" ? (
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: C.muted }}>
+                            <Block size={14} state="done" />
+                            Done
+                        </span>
+                    ) : (
                         <span
                             style={{ display: "inline-flex", alignItems: "center", gap: 6, color: r.status === "error" ? C.red : C.muted }}
                         >
-                            <Block size={14} state={r.status === "error" ? "error" : isBusy(r.status) ? "thinking" : "idle"} />
+                            <Block
+                                size={14}
+                                state={
+                                    r.status === "error"
+                                        ? "error"
+                                        : isBusy(r.status)
+                                          ? text
+                                              ? "answering"
+                                              : "thinking"
+                                          : "idle"
+                                }
+                            />
                             {STATUS_LABEL[r.status]}
                         </span>
                     )}
                     {run.projectId && r.status === "done" && (
-                        <span style={{ color: r.logError ? C.amber : C.faint }}>
+                        <span style={{ color: r.logError ? C.muted : C.faint }}>
                             {r.logError
                                 ? "· Not saved to the log: " + r.logError
                                 : r.logged
@@ -2141,9 +2648,10 @@ export default function Roundtable(props) {
                             <button
                                 className="airt-btn"
                                 style={smallBtn}
-                                onClick={() => navigator.clipboard && navigator.clipboard.writeText(text)}
+                                onClick={() => copyText(run.id + ":" + t, text)}
+                                aria-live="off"
                             >
-                                Copy
+                                {copiedKey === run.id + ":" + t ? "Copied" : "Copy"}
                             </button>
                         )}
                         {!!text && r.status === "done" && (
@@ -2153,7 +2661,7 @@ export default function Roundtable(props) {
                                     <button
                                         key={p.id}
                                         className="airt-btn airt-icon"
-                                        style={{ ...smallBtn, padding: 6, borderRadius: 999 }}
+                                        style={{ ...smallBtn, padding: 0, width: 40, height: 40, minHeight: 40, borderRadius: 999 }}
                                         onClick={() => relay(run, t, p.id)}
                                         title={"Ask " + p.name + " to review this answer"}
                                         aria-label={"Ask " + p.name + " to review this answer"}
@@ -2245,19 +2753,39 @@ export default function Roundtable(props) {
                                         <button
                                             key={t}
                                             role="tab"
+                                            id={"rt-tab-" + run.id + "-" + t}
                                             aria-selected={on}
-                                            aria-label={NAME[t]}
+                                            aria-controls={"rt-panel-" + run.id}
+                                            tabIndex={on ? 0 : -1}
+                                            aria-label={NAME[t] + (r && r.model && r.model !== "Auto" ? ", " + r.model : "")}
                                             title={NAME[t]}
                                             onClick={() => setTabFor((m) => ({ ...m, [run.id]: t }))}
+                                            onKeyDown={(e) => {
+                                                const idx = run.targets.indexOf(t)
+                                                let next = null
+                                                if (e.key === "ArrowRight") next = run.targets[(idx + 1) % run.targets.length]
+                                                else if (e.key === "ArrowLeft")
+                                                    next = run.targets[(idx - 1 + run.targets.length) % run.targets.length]
+                                                else if (e.key === "Home") next = run.targets[0]
+                                                else if (e.key === "End") next = run.targets[run.targets.length - 1]
+                                                if (next) {
+                                                    e.preventDefault()
+                                                    setTabFor((m) => ({ ...m, [run.id]: next }))
+                                                    const el = document.getElementById("rt-tab-" + run.id + "-" + next)
+                                                    if (el) el.focus()
+                                                }
+                                            }}
                                             style={{
                                                 display: "flex",
                                                 alignItems: "center",
                                                 gap: 7,
+                                                minHeight: 36,
+                                                boxSizing: "border-box",
                                                 background: on ? C.raised : "transparent",
                                                 color: on ? C.text : C.muted,
                                                 border: 0,
                                                 borderRadius: 999,
-                                                padding: "7px 12px",
+                                                padding: "8px 12px",
                                                 font: "inherit",
                                                 fontSize: 13,
                                                 fontWeight: 550,
@@ -2266,7 +2794,7 @@ export default function Roundtable(props) {
                                             }}
                                         >
                                             <AiLogo id={t} size={16} />
-                                            <span>{r && r.model && r.model !== "Auto" ? r.model : NAME[t]}</span>
+                                            <span>{r && r.model && r.model !== "Auto" ? NAME[t] + " · " + r.model : NAME[t]}</span>
                                             {r && isBusy(r.status) && <Block size={12} state="thinking" />}
                                             {r && r.status === "error" && <Block size={12} state="error" />}
                                         </button>
@@ -2282,7 +2810,7 @@ export default function Roundtable(props) {
                                             onClick={() => askAnother(run, p.id)}
                                             title={"Ask " + p.name + " the same thing. Its answer opens as a new tab."}
                                             aria-label={"Ask " + p.name + " the same thing"}
-                                            style={{ ...smallBtn, padding: 6, borderRadius: 999 }}
+                                            style={{ ...smallBtn, padding: 0, width: 40, height: 40, minHeight: 40, borderRadius: 999 }}
                                         >
                                             <AiLogo id={p.id} size={15} />
                                         </button>
@@ -2291,7 +2819,13 @@ export default function Roundtable(props) {
                             )}
                         </div>
                     )}
-                    {renderResult(run, active)}
+                    <div
+                        role={many ? "tabpanel" : undefined}
+                        id={"rt-panel-" + run.id}
+                        aria-labelledby={many ? "rt-tab-" + run.id + "-" + active : undefined}
+                    >
+                        {renderResult(run, active)}
+                    </div>
                 </div>
             </div>
         )
@@ -2372,10 +2906,11 @@ export default function Roundtable(props) {
             if (e.dataTransfer && Array.from(e.dataTransfer.types || []).indexOf("Files") >= 0) e.preventDefault()
         }
         const onKey = (e) => {
-            if (e.key === "Escape") {
-                setSheet("")
-                setShowSettings(false)
-            }
+            if (e.key !== "Escape") return
+            if (viewingRef.current) return // the file viewer handles its own Escape
+            if (sheetRef2.current) setSheet("")
+            else if (settingsOpenRef.current) setShowSettings(false)
+            else if (navOpenRef.current) setNavOpen(false)
         }
         window.addEventListener("dragover", prevent)
         window.addEventListener("drop", prevent)
@@ -2409,16 +2944,14 @@ export default function Roundtable(props) {
                 <div
                     key={c.id}
                     className="airt-row"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => openChat(c)}
-                    onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), openChat(c))}
                     title={c.title}
                     style={{
                         display: "flex",
                         alignItems: "center",
-                        gap: 8,
-                        padding: "7px 8px 7px 10px",
+                        gap: 4,
+                        minHeight: 40,
+                        boxSizing: "border-box",
+                        padding: "2px 4px 2px 10px",
                         borderRadius: 9,
                         cursor: "pointer",
                         background: on ? C.raised : "transparent",
@@ -2440,9 +2973,27 @@ export default function Roundtable(props) {
                             }}
                         />
                     )}
-                    <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <button
+                        onClick={() => openChat(c)}
+                        aria-current={on ? "page" : undefined}
+                        style={{
+                            flex: 1,
+                            minWidth: 0,
+                            minHeight: 36,
+                            textAlign: "left",
+                            background: "transparent",
+                            border: 0,
+                            color: "inherit",
+                            font: "inherit",
+                            cursor: "pointer",
+                            padding: "6px 4px",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                        }}
+                    >
                         {c.title}
-                    </span>
+                    </button>
                     {busyChat(c) && <Block size={12} state="thinking" />}
                     {asking ? (
                         <button
@@ -2452,7 +3003,7 @@ export default function Roundtable(props) {
                                 removeChat(c)
                             }}
                             onKeyDown={(e) => e.stopPropagation()}
-                            style={{ ...smallBtn, padding: "2px 7px", color: C.red, borderColor: "rgba(255,107,91,.4)" }}
+                            style={{ ...smallBtn, color: C.red, borderColor: "rgba(255,107,91,.4)" }}
                         >
                             Delete
                         </button>
@@ -2471,8 +3022,11 @@ export default function Roundtable(props) {
                                 border: 0,
                                 color: C.faint,
                                 cursor: "pointer",
-                                padding: "0 2px",
-                                fontSize: 15,
+                                width: 36,
+                                height: 36,
+                                flexShrink: 0,
+                                padding: 0,
+                                fontSize: 16,
                                 lineHeight: 1,
                                 opacity: on ? 1 : 0,
                             }}
@@ -2514,7 +3068,9 @@ export default function Roundtable(props) {
                             cursor: "pointer",
                             fontSize: 16,
                             lineHeight: 1,
-                            padding: "0 4px",
+                            width: 36,
+                            height: 36,
+                            padding: 0,
                         }}
                     >
                         +
@@ -2548,6 +3104,16 @@ export default function Roundtable(props) {
                         : {}),
                 }}
             >
+                {narrow && (
+                    <button
+                        className="airt-btn"
+                        style={{ ...smallBtn, alignSelf: "flex-end", marginBottom: 8 }}
+                        onClick={() => setNavOpen(false)}
+                        aria-label="Close chats list"
+                    >
+                        Close
+                    </button>
+                )}
                 <button
                     onClick={() => startNewChat()}
                     style={{
@@ -2555,7 +3121,8 @@ export default function Roundtable(props) {
                         alignItems: "center",
                         justifyContent: "center",
                         gap: 8,
-                        padding: "9px 12px",
+                        minHeight: 44,
+                        padding: "10px 12px",
                         borderRadius: 11,
                         border: 0,
                         background: !chat ? C.accentBg : C.chip,
@@ -2599,7 +3166,8 @@ export default function Roundtable(props) {
                             color: C.faint,
                             cursor: "pointer",
                             fontSize: 11,
-                            padding: "0 4px",
+                            minHeight: 36,
+                            padding: "6px 8px",
                             fontFamily: "inherit",
                         }}
                     >
@@ -2623,18 +3191,23 @@ export default function Roundtable(props) {
                     const here = project && project.id === p.id
                     return (
                         <div key={p.id} style={{ display: "flex", flexDirection: "column", marginBottom: 4 }}>
-                            <div
+                            <button
                                 className="airt-row"
-                                role="button"
-                                tabIndex={0}
                                 onClick={() => startNewChat(p.id)}
-                                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), startNewChat(p.id))}
+                                aria-current={here ? "page" : undefined}
                                 title={"New chat in " + p.name}
                                 style={{
                                     display: "flex",
                                     alignItems: "center",
                                     gap: 8,
-                                    padding: "7px 8px 7px 10px",
+                                    width: "100%",
+                                    minHeight: 40,
+                                    boxSizing: "border-box",
+                                    textAlign: "left",
+                                    border: 0,
+                                    background: "transparent",
+                                    font: "inherit",
+                                    padding: "6px 8px 6px 10px",
                                     borderRadius: 9,
                                     cursor: "pointer",
                                     color: here ? C.text : C.muted,
@@ -2660,7 +3233,7 @@ export default function Roundtable(props) {
                                 <span style={{ color: C.faint, fontSize: 15, lineHeight: 1 }} aria-hidden="true">
                                     +
                                 </span>
-                            </div>
+                            </button>
                             <div style={{ display: "flex", flexDirection: "column", paddingLeft: 14 }}>{list.map(row)}</div>
                         </div>
                     )
@@ -2685,14 +3258,15 @@ export default function Roundtable(props) {
                                     key={id}
                                     role="radio"
                                     aria-checked={theme === id}
+                                    aria-pressed={theme === id}
                                     aria-label={label}
                                     title={label}
                                     onClick={() => setTheme(id)}
                                     style={{
                                         display: "grid",
                                         placeItems: "center",
-                                        width: 30,
-                                        height: 26,
+                                        width: 40,
+                                        height: 36,
                                         border: 0,
                                         borderRadius: 999,
                                         background: theme === id ? "var(--rt-seg)" : "transparent",
@@ -2766,7 +3340,7 @@ export default function Roundtable(props) {
     const renderGitHubSettings = () => (
         <div style={{ display: "flex", flexDirection: "column", gap: 10, borderTop: "1px solid " + C.border, paddingTop: 16 }}>
             <div>
-                <div style={{ fontWeight: 650, marginBottom: 4 }}>GitHub</div>
+                <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: ".06em", textTransform: "uppercase", color: C.faint, marginBottom: 6 }}>GitHub</div>
                 <div style={helpText}>
                     Projects keep their log in a GitHub repository. Paste a token so Roundtable can make a private repo for each new project
                     and save the log there. It stays in this browser. A{" "}
@@ -2781,20 +3355,25 @@ export default function Roundtable(props) {
                     works, or a fine-grained token for all repositories with Administration and Contents set to read and write.
                 </div>
             </div>
-            <input
-                className="airt-input"
-                type="password"
-                value={ghToken}
+            <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
+                GitHub token
+                <input
+                    className="airt-input"
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={ghToken}
                 onChange={(e) => {
                     setGhToken(e.target.value.trim())
                     setGhLogin("")
                     setGhNote("")
                 }}
                 onBlur={(e) => checkToken(e.target.value.trim())}
-                placeholder="GitHub token (ghp_… or github_pat_…)"
-                style={inputStyle}
-            />
-            <div style={{ fontSize: 12, color: ghLogin ? C.green : ghNote && ghNote !== "Checking…" ? C.red : C.faint }}>
+                    placeholder="GitHub token (ghp_… or github_pat_…)"
+                    style={inputStyle}
+                />
+            </label>
+            <div style={{ fontSize: 12, color: ghLogin ? C.accentSoft : ghNote && ghNote !== "Checking…" ? C.red : C.faint }}>
                 {ghLogin
                     ? "Signed in to GitHub as @" + ghLogin
                     : ghNote || (ghToken ? "Click outside the box to check it" : "No token yet")}
@@ -2802,8 +3381,20 @@ export default function Roundtable(props) {
         </div>
     )
 
+    const dialogWrap = (label, close, node) => (
+        <>
+            <div
+                onClick={close}
+                aria-hidden="true"
+                style={{ position: "absolute", inset: 0, zIndex: 11, background: narrow ? "rgba(5,4,10,.45)" : "transparent" }}
+            />
+            <div ref={sheetRef} style={{ display: "contents" }} data-dialog={label}>
+                {node}
+            </div>
+        </>
+    )
     const renderProjectsSheet = () => (
-        <div style={sheetStyle(440)} className="airt-scroll">
+        <div style={sheetStyle(440)} className="airt-scroll" role="dialog" aria-label="Projects">
             {sheetTitle("Projects")}
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 {[{ id: "", name: "No project", none: true }].concat(projects).map((p) => {
@@ -2892,22 +3483,29 @@ export default function Roundtable(props) {
                 })}
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: "1px solid " + C.border, paddingTop: 14 }}>
-                <div style={{ fontWeight: 650 }}>New project</div>
-                <input
-                    className="airt-input"
-                    value={newProj.name}
+                <h3 style={{ fontWeight: 650, fontSize: 14, margin: 0 }}>New project</h3>
+                <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
+                    Project name
+                    <input
+                        className="airt-input"
+                        autoComplete="off"
+                        value={newProj.name}
                     onChange={(e) => setNewProj((v) => ({ ...v, name: e.target.value }))}
-                    placeholder="Name, for example Portfolio copy"
-                    style={inputStyle}
-                />
-                <textarea
+                        placeholder="Name, for example Portfolio copy"
+                        style={inputStyle}
+                    />
+                </label>
+                <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
+                    What it’s for (optional)
+                    <textarea
                     className="airt-input"
                     value={newProj.brief}
                     onChange={(e) => setNewProj((v) => ({ ...v, brief: e.target.value }))}
                     rows={3}
-                    placeholder="What it’s for (optional): goal, audience, links"
-                    style={{ ...inputStyle, resize: "vertical", lineHeight: 1.5 }}
-                />
+                        placeholder="Goal, audience, links"
+                        style={{ ...inputStyle, resize: "vertical", lineHeight: 1.5 }}
+                    />
+                </label>
                 <div role="radiogroup" aria-label="Where the log is kept" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                     {[
                         [
@@ -2920,7 +3518,7 @@ export default function Roundtable(props) {
                         ["existing", "A repo I already have", "Adds " + LOG_FILE + " to it"],
                         ["local", "This browser only", "You can move it to GitHub later"],
                     ].map(([id, title, sub]) => (
-                        <label key={id} style={{ display: "flex", gap: 8, alignItems: "flex-start", cursor: "pointer" }}>
+                        <label key={id} style={{ display: "flex", gap: 8, alignItems: "flex-start", cursor: "pointer", minHeight: 40, padding: "6px 0", boxSizing: "border-box" }}>
                             <input
                                 type="radio"
                                 name="airt-repo-mode"
@@ -2936,24 +3534,30 @@ export default function Roundtable(props) {
                     ))}
                 </div>
                 {newProj.repoMode === "existing" && (
-                    <input
-                        className="airt-input"
-                        value={newProj.existing}
+                    <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
+                        Existing repository
+                        <input
+                            className="airt-input"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={newProj.existing}
                         onChange={(e) => setNewProj((v) => ({ ...v, existing: e.target.value }))}
-                        placeholder="owner/repository"
-                        style={inputStyle}
-                    />
+                            placeholder="owner/repository"
+                            style={inputStyle}
+                        />
+                    </label>
                 )}
                 {projNote && <div style={{ fontSize: 12, color: C.red }}>{projNote}</div>}
                 <button
                     onClick={createProject}
                     disabled={!newProj.name.trim() || projBusy}
                     style={{
-                        background: newProj.name.trim() && !projBusy ? C.text : C.raised,
-                        color: newProj.name.trim() && !projBusy ? C.bg : C.faint,
+                        background: newProj.name.trim() && !projBusy ? C.accent : C.raised,
+                        color: newProj.name.trim() && !projBusy ? "#FFFFFF" : C.faint,
                         border: 0,
                         borderRadius: 10,
-                        padding: "9px 14px",
+                        minHeight: 40,
+                        padding: "10px 16px",
                         fontWeight: 650,
                         fontFamily: "inherit",
                         cursor: newProj.name.trim() && !projBusy ? "pointer" : "default",
@@ -2968,7 +3572,7 @@ export default function Roundtable(props) {
 
     const renderLogSheet = () =>
         project && (
-            <div style={sheetStyle(560)} className="airt-scroll">
+            <div style={sheetStyle(560)} className="airt-scroll" role="dialog" aria-label="Project log">
                 {sheetTitle(
                     "Project log",
                     project.repo && ghToken ? (
@@ -3006,15 +3610,54 @@ export default function Roundtable(props) {
             </div>
         )
 
+    const renderHostPicker = () => {
+        const known = Object.keys(hosts)
+            .map((id) => ({ id, name: hosts[id].name || "Your Mac", online: Date.now() - (hosts[id].lastSeen || 0) < 75e3 }))
+            .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
+        if (!known.length) return null
+        return (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {known.map((h) => {
+                    const picked = relayCfg.relayPick === h.id
+                    const using = effectiveHost && effectiveHost.id === h.id
+                    return (
+                        <button
+                            key={h.id}
+                            className="airt-btn"
+                            style={{
+                                ...smallBtn,
+                                justifyContent: "flex-start",
+                                width: "100%",
+                                boxSizing: "border-box",
+                                minHeight: 44,
+                                padding: "10px 12px",
+                                fontSize: 13,
+                                color: h.online ? C.text : C.faint,
+                                border: "1px solid " + (picked ? "rgba(159,144,255,.55)" : C.border),
+                                background: picked ? C.accentBg : C.chip,
+                            }}
+                            onClick={() => setRelayCfg((c) => ({ ...c, relayPick: h.id }))}
+                        >
+                            {dot(h.online ? C.accentSoft : C.faint, 8)}
+                            <span style={{ flex: 1, textAlign: "left" }}>{h.name}</span>
+                            <span style={{ fontSize: 12, color: C.faint }}>
+                                {using ? "Using this Mac" : picked ? (h.online ? "Picked" : "Picked \u00b7 offline") : h.online ? "Online" : "Offline"}
+                            </span>
+                        </button>
+                    )
+                })}
+            </div>
+        )
+    }
     const renderConnectorsSheet = () => (
-        <div style={sheetStyle(480)} className="airt-scroll">
+        <div style={sheetStyle(480)} className="airt-scroll" role="dialog" aria-label="Connectors">
             {sheetTitle(
                 "Connectors",
-                canReadConnectors ? (
+                canCheckConnectors ? (
                     <button
                         className="airt-btn"
                         style={smallBtn}
-                        onClick={() => PROVIDERS.forEach((p) => checkConnectors(p.id))}
+                        onClick={checkAllConnectors}
                         disabled={PROVIDERS.some((p) => connBusy[p.id])}
                     >
                         Check all
@@ -3022,18 +3665,24 @@ export default function Roundtable(props) {
                 ) : null,
             )}
             <div style={helpText}>
-                The apps each AI can use on your accounts. Roundtable opens each site’s own connectors page in a background tab and reads
+                The apps each AI can use on your accounts. Roundtable opens each site\u2019s own connectors page in a background tab and reads
                 the list. It only reads: it never connects or removes anything.
-                {!canReadConnectors &&
-                    (conn === "connected"
-                        ? " Update Roundtable Bridge to 0.5.0 to check them from here."
-                        : " Connect the Roundtable extension to check them from here.")}
+                {isRemote && effectiveHost
+                    ? " From your phone, checks run on " + effectiveHost.name + "."
+                    : !canCheckConnectors &&
+                      (conn === "connected"
+                          ? " Update Roundtable Bridge to 0.12.0 to check them from here."
+                          : " Connect Roundtable Bridge, or wait for your Mac, to check them from here.")}
             </div>
             {PROVIDERS.map((p) => {
                 const c = connectors[p.id]
                 const busy = !!connBusy[p.id]
-                const on = c ? c.items.filter((i) => i.state !== "off") : []
-                const off = c ? c.items.filter((i) => i.state === "off") : []
+                const items = c ? c.items || [] : []
+                const groups = [
+                    ["Connected", items.filter((i) => i.state === "on")],
+                    ["On the site", items.filter((i) => i.state === "listed")],
+                    ["Available", items.filter((i) => i.state === "off")],
+                ]
                 return (
                     <div
                         key={p.id}
@@ -3041,8 +3690,15 @@ export default function Roundtable(props) {
                     >
                         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                             <AiLogo id={p.id} size={18} />
-                            <span style={{ fontWeight: 600, flex: 1 }}>{p.name}</span>
-                            {c && c.at && <span style={{ fontSize: 12, color: C.faint }}>{timeAgo(c.at)}</span>}
+                            <h3 style={{ fontWeight: 600, fontSize: 14, margin: 0, flex: 1 }}>{p.name}</h3>
+                            {c && c.at ? (
+                                <span style={{ fontSize: 12, color: C.faint }}>
+                                    {(isRemote ? "Last checked on " + (c.sourceName || (effectiveHost && effectiveHost.name) || "your Mac") + " \u00b7 " : "") +
+                                        timeAgo(c.at)}
+                                </span>
+                            ) : (
+                                <span style={{ fontSize: 12, color: C.faint }}>Not checked yet</span>
+                            )}
                             <a
                                 className="airt-btn"
                                 style={{ ...smallBtn, textDecoration: "none" }}
@@ -3052,40 +3708,67 @@ export default function Roundtable(props) {
                             >
                                 Manage
                             </a>
-                            {canReadConnectors && (
-                                <button className="airt-btn" style={smallBtn} disabled={busy} onClick={() => checkConnectors(p.id)}>
-                                    {busy ? "Checking…" : c ? "Check again" : "Check"}
+                            {canCheckConnectors && (
+                                <button
+                                    className="airt-btn"
+                                    style={smallBtn}
+                                    disabled={busy || !!(c && c.unreadable)}
+                                    title={c && c.unreadable ? "Muse\u2019s website doesn\u2019t show a readable connectors list" : ""}
+                                    onClick={() => checkConnectors(p.id)}
+                                >
+                                    {busy ? "Checking\u2026" : c && c.unreadable ? "Not readable" : c && c.at ? "Check again" : "Check"}
                                 </button>
                             )}
                         </div>
-                        {c && on.length > 0 && (
-                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                                {on.map((i) => (
-                                    <span
-                                        key={i.name}
-                                        style={{
-                                            display: "inline-flex",
-                                            alignItems: "center",
-                                            gap: 6,
-                                            fontSize: 12,
-                                            padding: "4px 9px",
-                                            borderRadius: 999,
-                                            border: "1px solid " + C.borderStrong,
-                                            background: C.raised,
-                                        }}
-                                    >
-                                        {i.state === "on" && dot(C.accentSoft, 6)}
-                                        {i.name}
-                                    </span>
-                                ))}
-                            </div>
+                        {groups.map(
+                            ([label, list]) =>
+                                list.length > 0 && (
+                                    <div key={label} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                                        <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: ".04em", color: C.faint, textTransform: "uppercase" }}>
+                                            {label + " \u00b7 " + list.length}
+                                        </div>
+                                        {label === "On the site" && (
+                                            <div style={{ fontSize: 12, color: C.faint, lineHeight: 1.5 }}>
+                                                Shown on the site’s list, but Roundtable couldn’t tell if each is switched on.
+                                            </div>
+                                        )}
+                                        {label === "Available" ? (
+                                            <div style={{ fontSize: 12, color: C.faint, lineHeight: 1.5 }}>
+                                                {list
+                                                    .slice(0, 12)
+                                                    .map((i) => i.name)
+                                                    .join(", ") + (list.length > 12 ? ", and " + (list.length - 12) + " more" : "")}
+                                            </div>
+                                        ) : (
+                                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                                                {list.map((i) => (
+                                                    <span
+                                                        key={i.name}
+                                                        style={{
+                                                            display: "inline-flex",
+                                                            alignItems: "center",
+                                                            gap: 6,
+                                                            fontSize: 12,
+                                                            padding: "4px 9px",
+                                                            borderRadius: 999,
+                                                            border: "1px solid " + C.borderStrong,
+                                                            background: C.raised,
+                                                            color: label === "On the site" ? C.muted : C.text,
+                                                        }}
+                                                    >
+                                                        {i.state === "on" && dot(C.accentSoft, 6)}
+                                                        {i.name}
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                ),
                         )}
-                        {c && off.length > 0 && (
-                            <div style={{ fontSize: 12, color: C.faint, lineHeight: 1.5 }}>
-                                {"Not connected: " + off.map((i) => i.name).join(", ")}
-                            </div>
+                        {c && c.at > 0 && !items.length && !c.error && !c.note && (
+                            <div style={{ fontSize: 12, color: C.faint }}>No connectors found.</div>
                         )}
-                        {c && (c.error || c.note) && <div style={{ fontSize: 12, color: C.amber }}>{c.error || c.note}</div>}
+                        {c && (c.error || c.note) && <div style={{ fontSize: 12, color: C.muted, lineHeight: 1.5 }}>{c.error || c.note}</div>}
                         <div style={{ fontSize: 12, color: C.faint, lineHeight: 1.5 }}>{CONNECTOR_HOW[p.id]}</div>
                     </div>
                 )
@@ -3095,11 +3778,11 @@ export default function Roundtable(props) {
 
     const renderSheets = () =>
         sheet === "projects"
-            ? renderProjectsSheet()
+            ? dialogWrap("Projects", () => setSheet(""), renderProjectsSheet())
             : sheet === "connectors"
-              ? renderConnectorsSheet()
+              ? dialogWrap("Connectors", () => setSheet(""), renderConnectorsSheet())
               : sheet === "log"
-                ? renderLogSheet()
+                ? dialogWrap("Project log", () => setSheet(""), renderLogSheet())
                 : null
 
     const connLabel = isRemote
@@ -3107,9 +3790,13 @@ export default function Roundtable(props) {
             ? "Relay settings problem"
             : relayState !== "open"
               ? "Connecting to your Mac…"
-            : macOnline
-              ? "Via your Mac"
-              : "Mac offline"
+            : effectiveHost
+              ? "Via " +
+                effectiveHost.name +
+                (pickedHost && relayCfg.relayPick !== effectiveHost.id ? " \u00b7 " + pickedHost.name + " offline" : "")
+              : pickedHost
+                ? "Waiting for " + pickedHost.name + "\u2026"
+                : "Mac offline"
         : conn === "connected"
           ? isHost
               ? "Connected \xb7 phone relay on"
@@ -3121,15 +3808,17 @@ export default function Roundtable(props) {
               : "Extension not found"
     const connColor = isRemote
         ? relayState === "open" && macOnline
-            ? C.green
-            : relayState === "open"
+            ? C.accentSoft
+            : relayState === "error"
               ? C.red
-              : C.muted
+              : C.faint
         : conn === "connected"
-          ? C.green
-          : conn === "checking"
-            ? C.muted
-            : C.red
+          ? C.accentSoft
+          : conn === "denied"
+            ? C.red
+            : conn === "checking"
+              ? C.muted
+              : C.faint
     return (
         <div
             ref={rootRef}
@@ -3162,37 +3851,37 @@ export default function Roundtable(props) {
                 {THEME_VARS +
                     VIEWER_CSS +
                     BRAND_CSS +
-                    "@keyframes airtPulse{0%,100%{opacity:.35}50%{opacity:1}}" +
                     ".airt-btn{transition:border-color .15s ease,color .15s ease,background .15s ease}" +
+                    "@media (max-width:640px){.airt-btn{min-height:40px !important}}" +
                     ".airt-noscroll{scrollbar-width:none}.airt-noscroll::-webkit-scrollbar{display:none}" +
-                    ".rt-info{position:relative;display:grid;place-items:center;width:26px;height:26px;border-radius:999px;color:var(--rt-faint);cursor:default}.rt-info:hover,.rt-info:focus-visible{color:var(--rt-text);background:var(--rt-chip)}" +
+                    ".rt-info{position:relative;display:grid;place-items:center;width:40px;height:40px;margin:-7px;border-radius:999px;color:var(--rt-faint);cursor:default}.rt-info:hover,.rt-info:focus-visible{color:var(--rt-text);background:var(--rt-chip)}" +
                     ".rt-info-tip{position:absolute;right:0;bottom:calc(100% + 8px);width:200px;font-size:11.5px;line-height:1.45;color:var(--rt-text);background:var(--rt-surface);box-shadow:var(--rt-shadow-lg);border-radius:12px;padding:9px 11px;opacity:0;pointer-events:none;transition:opacity .15s;z-index:30}" +
                     ".rt-info:hover .rt-info-tip,.rt-info:focus-visible .rt-info-tip{opacity:1}" +
                     // Messages fade and blur as they scroll under the input bar, instead of stopping at a line.
                     ".rt-dock{position:relative;z-index:2}" +
                     ".rt-composer{position:relative;box-shadow:var(--rt-glow);transition:box-shadow .3s ease;animation:rt-glow 4.8s ease-in-out infinite}" +
-                    ".rt-composer:focus-within{box-shadow:var(--rt-glow-on);animation:none}" +
+                    ".rt-composer:focus-within{box-shadow:0 0 0 2px var(--rt-accent-soft),var(--rt-glow-on);animation:none}" +
                     ".rt-composer.rt-drag{box-shadow:0 0 0 2px #6E55F5,var(--rt-glow-on);animation:none}" +
                     "@keyframes rt-glow{0%,100%{box-shadow:var(--rt-glow)}50%{box-shadow:var(--rt-glow-on)}}" +
-                    "@media (prefers-reduced-motion: reduce){.rt-composer{animation:none}}" +
+                    "@media (prefers-reduced-motion: reduce){.rt-root *,.rt-root *::before,.rt-root *::after{animation:none !important;transition:none !important}}" +
                     ".rt-dock::before{content:'';position:absolute;left:0;right:0;top:-56px;height:56px;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--rt-bg) 85%);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);-webkit-mask-image:linear-gradient(to bottom,transparent,#000 70%);mask-image:linear-gradient(to bottom,transparent,#000 70%)}" +
                     ".rt-dock::after{content:'';position:absolute;left:0;right:0;top:0;bottom:0;z-index:-1;pointer-events:none;background:var(--rt-bg)}" +
                     ".rt-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}" +
-                    ".rt-round{width:36px;height:36px;flex-shrink:0;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);display:grid;place-items:center;cursor:pointer;transition:background .15s,color .15s}" +
+                    ".rt-round{width:40px;height:40px;flex-shrink:0;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);display:grid;place-items:center;cursor:pointer;transition:background .15s,color .15s}" +
                     ".rt-round:hover{background:var(--rt-chip2);color:var(--rt-text)}.rt-round:disabled{opacity:.4;cursor:default}" +
-                    ".rt-mode{position:relative;display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 12px;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);font-size:13px;font-weight:550;flex-shrink:0;cursor:pointer}" +
+                    ".rt-mode{position:relative;display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 12px;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);font-size:13px;font-weight:550;flex-shrink:0;cursor:pointer}" +
                     ".rt-mode:hover{background:var(--rt-chip2);color:var(--rt-text)}" +
                     ".rt-mode select,.rt-model select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px}" +
-                    ".rt-pick{position:relative;display:inline-flex;align-items:center;height:36px;border-radius:999px;flex-shrink:0;transition:background .15s}" +
-                    ".rt-pick>button{width:36px;height:36px;border:0;border-radius:999px;background:transparent;display:grid;place-items:center;cursor:pointer;padding:0}" +
+                    ".rt-pick{position:relative;display:inline-flex;align-items:center;height:40px;border-radius:999px;flex-shrink:0;transition:background .15s}" +
+                    ".rt-pick>button{width:40px;height:40px;border:0;border-radius:999px;background:transparent;display:grid;place-items:center;cursor:pointer;padding:0}" +
                     ".rt-pick>button img{opacity:.42;filter:grayscale(1);transition:opacity .15s,filter .15s,transform .15s}" +
                     ".rt-pick:hover>button img{opacity:.8}" +
-                    ".rt-pick.on{background:var(--rt-accent-bg)}.rt-pick.on>button img{opacity:1;filter:none}" +
+                    ".rt-pick.on{background:var(--rt-accent-bg);box-shadow:inset 0 0 0 1.5px var(--rt-accent-soft)}.rt-pick.on::after{content:'';position:absolute;left:50%;bottom:3px;width:5px;height:5px;margin-left:-2.5px;border-radius:5px;background:var(--rt-accent-soft);pointer-events:none}.rt-pick.on>button img{opacity:1;filter:none}" +
                     ".rt-pick.off>button{cursor:default}.rt-pick.off>button img{opacity:.22}" +
-                    ".rt-model{position:relative;display:inline-flex;align-items:center;gap:4px;height:36px;padding:0 10px 0 0;margin-left:-4px;color:var(--rt-muted);font-size:12px;font-weight:550}" +
-                    ".rt-send{width:38px;height:38px;flex-shrink:0;border:0;border-radius:999px;display:grid;place-items:center;background:var(--rt-chip2);color:var(--rt-faint);cursor:default;transition:background .15s,box-shadow .15s,transform .1s}" +
-                    ".rt-send.ready{background:#6E55F5;color:#fff;cursor:pointer;box-shadow:0 6px 18px rgba(110,85,245,.38)}.rt-send.ready:hover{background:#7C66FF}.rt-send.ready:active{transform:scale(.96)}" +
-                    ".airt-logo-btn{position:relative;display:grid;place-items:center;width:36px;height:36px;margin:-7px;padding:0;border:0;border-radius:10px;background:transparent;cursor:pointer}" +
+                    ".rt-model{position:relative;display:inline-flex;align-items:center;gap:4px;height:40px;padding:0 10px 0 0;margin-left:-4px;color:var(--rt-muted);font-size:12px;font-weight:550}" +
+                    ".rt-send{width:44px;height:44px;margin:-3px;flex-shrink:0;border:0;border-radius:999px;display:grid;place-items:center;background:radial-gradient(circle at center,var(--rt-chip2) 0 19px,transparent 19.5px);color:var(--rt-faint);cursor:default;transition:background .15s,box-shadow .15s,transform .1s}" +
+                    ".rt-send.ready{background:radial-gradient(circle at center,#6E55F5 0 19px,transparent 19.5px);color:#fff;cursor:pointer;filter:drop-shadow(0 6px 10px rgba(110,85,245,.38))}.rt-send.ready:hover{background:radial-gradient(circle at center,#7C66FF 0 19px,transparent 19.5px)}.rt-send.ready:active{transform:scale(.96)}" +
+                    ".airt-logo-btn{position:relative;display:grid;place-items:center;width:44px;height:44px;margin:-11px;padding:0;border:0;border-radius:10px;background:transparent;cursor:pointer}" +
                     ".rt-morph{overflow:visible;display:block}.rt-morph circle{transform-box:fill-box;transform-origin:center;transition:transform .32s cubic-bezier(.34,1.4,.5,1)}" +
                     ".airt-logo-btn:hover .m1,.airt-logo-btn:focus-visible .m1{transform:translate(-7px,-7px) scale(.82)}" +
                     ".airt-logo-btn:hover .m2,.airt-logo-btn:focus-visible .m2{transform:translate(7px,-7px) scale(.82)}" +
@@ -3200,15 +3889,18 @@ export default function Roundtable(props) {
                     ".airt-logo-btn:hover .m4,.airt-logo-btn:focus-visible .m4{transform:translate(-7px,7px) scale(.82)}" +
                     ".airt-tip{position:absolute;left:0;top:calc(100% + 8px);white-space:nowrap;font-size:12px;font-weight:500;color:var(--rt-text);background:var(--rt-surface);border:0;border-radius:10px;box-shadow:var(--rt-shadow-lg);padding:6px 9px;opacity:0;pointer-events:none;transition:opacity .15s ease .25s;z-index:20}" +
                     ".airt-logo-btn:hover .airt-tip,.airt-logo-btn:focus-visible .airt-tip{opacity:1}" +
-                    "@media (prefers-reduced-motion: reduce){.rt-morph circle{transition:none}}" +
-                    ".airt-row:hover{background:var(--rt-raised) !important}.airt-row:hover .airt-x,.airt-row:focus-within .airt-x{opacity:1 !important}" +
-                    ".airt-btn:focus-visible,.airt-row:focus-visible,button:focus-visible{outline:2px solid #9F90FF;outline-offset:2px}" +
+
+                    ".airt-row:hover{background:var(--rt-raised) !important}.airt-row:hover .airt-x,.airt-row:focus-within .airt-x{opacity:1 !important}@media (max-width:640px){.airt-x{opacity:.4 !important}}" +
+                    ".airt-btn:focus-visible,.airt-row:focus-visible,button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--rt-accent-soft);outline-offset:2px}.rt-mode:focus-within,.rt-model:focus-within{outline:2px solid var(--rt-accent-soft);outline-offset:2px;border-radius:999px}" +
                     ".airt-scroll::-webkit-scrollbar{width:10px}.airt-scroll::-webkit-scrollbar-thumb{background:var(--rt-line);border-radius:10px;border:3px solid var(--rt-bg)}" +
                     ".airt-select{appearance:none;-webkit-appearance:none;background-color:var(--rt-chip);color:var(--rt-text);border:1px solid transparent;border-radius:999px;padding:4px 22px 4px 10px;font:inherit;font-size:12px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,var(--rt-muted) 50%),linear-gradient(135deg,var(--rt-muted) 50%,transparent 50%);background-position:calc(100% - 11px) 50%,calc(100% - 7px) 50%;background-size:4px 4px;background-repeat:no-repeat}.airt-select option{background:var(--rt-surface);color:var(--rt-text)}" +
                     ".airt-select:disabled{opacity:.4;cursor:default}" +
-                    ".airt-input:focus{outline:none;border-color:#6E55F5 !important}" +
+                    ".airt-input:focus{outline:2px solid var(--rt-accent-soft);outline-offset:1px;border-color:transparent !important}textarea.airt-input:focus{outline:none}" +
                     ".airt-btn:hover{border-color:var(--rt-line2) !important;color:var(--rt-text) !important}"}
             </style>
+            <div className="rt-sr" role="status" aria-live="polite">
+                {announce}
+            </div>
             <div
                 style={{
                     display: "flex",
@@ -3322,16 +4014,20 @@ export default function Roundtable(props) {
                     <button
                         className="airt-btn"
                         style={smallBtn}
+                        aria-expanded={sheet === "connectors"}
+                        aria-haspopup="dialog"
                         onClick={() => {
                             setShowSettings(false)
                             setSheet((v) => (v === "connectors" ? "" : "connectors"))
                         }}
                     >
-                        {sheet === "connectors" ? "Close" : narrow ? "Apps" : "Connectors"}
+                        {sheet === "connectors" ? "Close" : "Connectors"}
                     </button>
                     <button
                         className="airt-btn"
                         style={smallBtn}
+                        aria-expanded={showSettings}
+                        aria-haspopup="dialog"
                         onClick={() => {
                             setSheet("")
                             setShowSettings((v) => !v)
@@ -3381,7 +4077,7 @@ export default function Roundtable(props) {
                         >
                             {project && renderProjectBar()}
                             {visibleRuns.length === 0 && !project && (
-                                <EmptyState conn={conn} extensionId={extensionId} narrow={narrow} viaMac={isRemote} />
+                                <EmptyState conn={conn} extensionId={extensionId} narrow={narrow} viaMac={isRemote && !!effectiveHost} hostPicker={isRemote ? renderHostPicker() : null} hostName={effectiveHost ? effectiveHost.name : ""} pickedName={pickedHost ? pickedHost.name : ""} relayReady={relayReady} listening={composerFocus} />
                             )}
                             {visibleRuns.map(renderRun)}
                         </div>
@@ -3421,7 +4117,7 @@ export default function Roundtable(props) {
                                 gap: 6,
                             }}
                         >
-                            {(files.length > 0 || !!fileNote || !!storeNote || (conn === "connected" && !!extVersion && !hasNew)) && (
+                            {(files.length > 0 || !!fileNote || !!storeNote || !!queuedNote || (conn === "connected" && !!extVersion && !hasNew)) && (
                                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "2px 4px" }}>
                                     {files.map((f, i) => (
                                         <Chip
@@ -3431,20 +4127,24 @@ export default function Roundtable(props) {
                                             onRemove={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
                                         />
                                     ))}
-                                    {fileNote && <span style={{ fontSize: 12, color: C.amber }}>{fileNote}</span>}
-                                    {storeNote && <span style={{ fontSize: 12, color: C.amber }}>{storeNote}</span>}
+                                    {fileNote && <span style={{ fontSize: 12, color: C.muted }}>{fileNote}</span>}
+                                    {storeNote && <span role="alert" style={{ fontSize: 12, color: C.muted }}>{storeNote}</span>}
+                                    {queuedNote && <span style={{ fontSize: 12, color: C.muted }}>{queuedNote}</span>}
                                     {conn === "connected" && !!extVersion && !hasNew && (
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.11.0 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.12.0 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
                             )}
                             <textarea
                                 className="airt-input"
+                                aria-label="Message"
                                 value={prompt}
+                                onFocus={() => setComposerFocus(true)}
+                                onBlur={() => setComposerFocus(false)}
                                 onChange={(e) => setPrompt(e.target.value)}
                                 onPaste={(e) => {
                                     const fl = e.clipboardData && e.clipboardData.files
@@ -3462,11 +4162,13 @@ export default function Roundtable(props) {
                                 placeholder={
                                     filesPending > 0
                                         ? "Reading your files…"
-                                        : !reachable
-                                          ? isRemote
-                                              ? relayState === "error"
-                                                  ? "Relay settings problem — check Settings"
-                                                  : "Waiting for your Mac…"
+                                        : preparing
+                                          ? "Preparing context…"
+                                          : !reachable
+                                            ? isRemote
+                                                ? relayState === "error"
+                                                    ? "Relay settings problem — check Settings"
+                                                    : "Waiting for " + (pickedHost ? pickedHost.name : "your Mac") + "…"
                                               : conn === "checking"
                                                 ? "Checking for Roundtable Bridge…"
                                                 : "Roundtable Bridge isn’t connected"
@@ -3514,8 +4216,8 @@ export default function Roundtable(props) {
                                     aria-label="Attach files"
                                 >
                                     <svg
-                                        width="16"
-                                        height="16"
+                                        width="17"
+                                        height="17"
                                         viewBox="0 0 24 24"
                                         fill="none"
                                         stroke="currentColor"
@@ -3524,7 +4226,7 @@ export default function Roundtable(props) {
                                         strokeLinejoin="round"
                                         aria-hidden="true"
                                     >
-                                        <path d="M12 5v14M5 12h14" />
+                                        <path d="M21.4 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
                                     </svg>
                                 </button>
                                 <label className="rt-mode" title={(MODES.find((m) => m.id === mode) || {}).hint}>
@@ -3563,8 +4265,11 @@ export default function Roundtable(props) {
                                                     <button
                                                         onClick={() => !extDown && openSite(p.id)}
                                                         title={offlineWhy(p.id)}
-                                                        aria-label={p.name + ", offline"}
-                                                        aria-disabled="true"
+                                                        aria-label={
+                                                            extDown
+                                                                ? p.name + ", offline — Roundtable Bridge isn’t connected"
+                                                                : p.name + ", offline — open " + p.name + " to sign in"
+                                                        }
                                                     >
                                                         <AiLogo id={p.id} size={18} />
                                                     </button>
@@ -3580,7 +4285,7 @@ export default function Roundtable(props) {
                                                 )}
                                                 {on && (
                                                     <span className="rt-model" title={p.name + " model: " + model}>
-                                                        {model !== "Auto" && <span>{model}</span>}
+                                                        <span>{model}</span>
                                                         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
                                                             <path
                                                                 d="M2 4l3 3 3-3"
@@ -3656,14 +4361,23 @@ export default function Roundtable(props) {
             {renderSheets()}
             {viewing && <FileViewer file={viewing} onClose={() => setViewing(null)} />}
             {showSettings && (
-                <div
-                    style={{
-                        position: "absolute",
-                        top: narrow ? 54 : 62,
-                        right: narrow ? 8 : 16,
-                        width: narrow ? "calc(100% - 16px)" : 400,
-                        maxWidth: "calc(100% - 32px)",
-                        maxHeight: "calc(100% - 80px)",
+                <>
+                    <div
+                        onClick={() => setShowSettings(false)}
+                        aria-hidden="true"
+                        style={{ position: "absolute", inset: 0, zIndex: 11, background: narrow ? "rgba(5,4,10,.45)" : "transparent" }}
+                    />
+                    <div
+                        ref={settingsRef}
+                        role="dialog"
+                        aria-label="Settings"
+                        style={{
+                            position: "absolute",
+                            ...(narrow ? { bottom: 8, left: 8 } : { top: 62 }),
+                            right: narrow ? 8 : 16,
+                            width: narrow ? "calc(100% - 16px)" : 400,
+                            maxWidth: narrow ? "calc(100% - 16px)" : "calc(100% - 32px)",
+                            maxHeight: narrow ? "85%" : "calc(100% - 80px)",
                         overflowY: "auto",
                         background: C.surface,
                         border: 0,
@@ -3675,17 +4389,29 @@ export default function Roundtable(props) {
                         boxShadow: C.shadowLg,
                         zIndex: 12,
                     }}
-                    className="airt-scroll"
-                >
-                    <div>
-                        <div
-                            style={{
-                                fontWeight: 650,
-                                marginBottom: 4,
-                            }}
-                        >
-                            Start links
+                        className="airt-scroll"
+                    >
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                            <h2 style={{ fontWeight: 600, fontSize: 16, fontFamily: HEAD, letterSpacing: "-0.01em", margin: 0 }}>
+                                Settings
+                            </h2>
+                            <button className="airt-btn" style={smallBtn} onClick={() => setShowSettings(false)}>
+                                Close
+                            </button>
                         </div>
+                        <div>
+                            <div
+                                style={{
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    letterSpacing: ".06em",
+                                    textTransform: "uppercase",
+                                    color: C.faint,
+                                    marginBottom: 6,
+                                }}
+                            >
+                                Start links
+                            </div>
                         <div
                             style={{
                                 color: C.muted,
@@ -3721,6 +4447,10 @@ export default function Roundtable(props) {
                             </span>
                             <input
                                 className="airt-input"
+                                type="url"
+                                inputMode="url"
+                                autoComplete="off"
+                                spellCheck={false}
                                 value={homeUrls[p.id]}
                                 onChange={(e) =>
                                     setHomeUrls((h) => ({
@@ -3754,8 +4484,12 @@ export default function Roundtable(props) {
                         <div>
                             <div
                                 style={{
-                                    fontWeight: 650,
-                                    marginBottom: 4,
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    letterSpacing: ".06em",
+                                    textTransform: "uppercase",
+                                    color: C.faint,
+                                    marginBottom: 6,
                                 }}
                             >
                                 Phone relay
@@ -3767,47 +4501,65 @@ export default function Roundtable(props) {
                                     lineHeight: 1.5,
                                 }}
                             >
-                                Lets your iPhone send through your iMac. Enter the same three values on both, then turn on “This computer
-                                answers” on the iMac. Everything is encrypted with your passphrase before it leaves the device.
+                                Lets your phone send through your Macs. Enter the same three values on your phone and on each Mac, then turn
+                                on “This computer answers” on each Mac and give it a name (for example iMac or MacBook Air). Your phone can
+                                pick which Mac answers. Everything is encrypted with your passphrase before it leaves the device.
                             </div>
                         </div>
-                        <input
-                            className="airt-input"
-                            value={relayCfg.url}
+                        <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
+                            Relay URL
+                            <input
+                                className="airt-input"
+                                type="url"
+                                inputMode="url"
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={relayCfg.url}
                             onChange={(e) =>
                                 setRelayCfg((c) => ({
                                     ...c,
                                     url: e.target.value.trim(),
                                 }))
                             }
-                            placeholder="Supabase project URL (https://….supabase.co)"
-                            style={inputStyle}
-                        />
-                        <input
-                            className="airt-input"
-                            value={relayCfg.key}
+                                placeholder="Supabase project URL (https://….supabase.co)"
+                                style={inputStyle}
+                            />
+                        </label>
+                        <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
+                            Relay key
+                            <input
+                                className="airt-input"
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={relayCfg.key}
                             onChange={(e) =>
                                 setRelayCfg((c) => ({
                                     ...c,
                                     key: e.target.value.trim(),
                                 }))
                             }
-                            placeholder="Supabase publishable (anon) key"
-                            style={inputStyle}
-                        />
-                        <input
-                            className="airt-input"
-                            type="password"
-                            value={relayCfg.pass}
+                                placeholder="Supabase publishable (anon) key"
+                                style={inputStyle}
+                            />
+                        </label>
+                        <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
+                            Relay passphrase
+                            <input
+                                className="airt-input"
+                                type="password"
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={relayCfg.pass}
                             onChange={(e) =>
                                 setRelayCfg((c) => ({
                                     ...c,
                                     pass: e.target.value,
                                 }))
                             }
-                            placeholder="Passphrase (at least 8 characters)"
-                            style={inputStyle}
-                        />
+                                placeholder="Passphrase (at least 8 characters)"
+                                style={inputStyle}
+                            />
+                        </label>
                         <div
                             style={{
                                 display: "flex",
@@ -3827,7 +4579,7 @@ export default function Roundtable(props) {
                             <span
                                 style={{
                                     fontSize: 12,
-                                    color: relayState === "open" ? C.green : C.faint,
+                                    color: relayState === "open" ? C.accentSoft : C.faint,
                                 }}
                             >
                                 {relayState === "open"
@@ -3841,6 +4593,30 @@ export default function Roundtable(props) {
                                           : "Off"}
                             </span>
                         </div>
+                        {hostMode && (
+                            <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
+                                This computer’s name (shown on your phone)
+                                <input
+                                    className="airt-input"
+                                    value={relayCfg.hostName}
+                                    onChange={(e) => setRelayCfg((c) => ({ ...c, hostName: e.target.value.slice(0, 40) }))}
+                                    placeholder="iMac or MacBook Air"
+                                    style={inputStyle}
+                                />
+                            </label>
+                        )}
+                        {isRemote && Object.keys(hosts).length > 0 && (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                                <div style={{ fontSize: 12, color: C.muted }}>Which Mac answers?</div>
+                                {renderHostPicker()}
+                            </div>
+                        )}
+                        {isRemote && !Object.keys(hosts).length && relayReady && (
+                            <div style={{ fontSize: 12, color: C.faint, lineHeight: 1.5 }}>
+                                No Mac has answered yet. On each Mac, open Roundtable in Chrome with the extension and turn on “This computer
+                                answers for my phone”.
+                            </div>
+                        )}
                     </div>
                     {renderGitHubSettings()}
                     <div
@@ -3907,8 +4683,9 @@ export default function Roundtable(props) {
                                 Clear history
                             </button>
                         )}
+                        </div>
                     </div>
-                </div>
+                </>
             )}
         </div>
     )
@@ -3923,9 +4700,225 @@ const inputStyle = {
     font: "inherit",
     fontSize: 13,
     padding: "8px 10px",
-} // Roundtable mark: four-point star with an angular blue, orange and violet gradient.
+}
 // The Block mark: four seats at the table, in the Iris ramp. "state" animates it
 // (thinking, connecting, error and so on) as in the brand's agent states.
+
+// Lightweight, safe markdown for answers: React elements only, never raw HTML.
+// Headings, bold/italic, inline + fenced code, lists, https links, quotes, tables.
+function mdInline(text, keyBase) {
+    const out = []
+    const re = /(`[^`\n]+`)|\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|_([^_\n]+)_/g
+    let last = 0
+    let m
+    let i = 0
+    while ((m = re.exec(text))) {
+        if (m.index > last) out.push(text.slice(last, m.index))
+        const k = keyBase + "-" + i++
+        if (m[1])
+            out.push(
+                <code
+                    key={k}
+                    style={{
+                        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                        fontSize: ".88em",
+                        background: "var(--rt-raised)",
+                        borderRadius: 6,
+                        padding: "1px 5px",
+                    }}
+                >
+                    {m[1].slice(1, -1)}
+                </code>,
+            )
+        else if (m[2])
+            out.push(
+                <a key={k} href={m[3]} target="_blank" rel="noopener noreferrer" style={{ color: "var(--rt-accent-ink)", textUnderlineOffset: 3 }}>
+                    {mdInline(m[2], k)}
+                </a>,
+            )
+        else if (m[4] || m[5]) out.push(<strong key={k}>{mdInline(m[4] || m[5], k)}</strong>)
+        else out.push(<em key={k}>{mdInline(m[6] || m[7], k)}</em>)
+        last = m.index + m[0].length
+    }
+    if (last < text.length) out.push(text.slice(last))
+    return out
+}
+function AnswerText(props) {
+    const lines = String(props.text || "").split("\n")
+    const blocks = []
+    let i = 0
+    let key = 0
+    const para = (txt) => (
+        <p key={key++} style={{ margin: "0 0 10px", maxWidth: "72ch" }}>
+            {txt.split("\n").map((ln, j) => (
+                <span key={j}>
+                    {j > 0 && <br />}
+                    {mdInline(ln, "p" + key + "-" + j)}
+                </span>
+            ))}
+        </p>
+    )
+    while (i < lines.length) {
+        const line = lines[i]
+        if (!line.trim()) {
+            i++
+            continue
+        }
+        const fence = /^```/.test(line.trim())
+        if (fence) {
+            const buf = []
+            i++
+            while (i < lines.length && !/^```/.test(lines[i].trim())) buf.push(lines[i++])
+            i++
+            blocks.push(
+                <pre
+                    key={key++}
+                    className="airt-scroll"
+                    style={{
+                        margin: "0 0 12px",
+                        padding: "12px 14px",
+                        background: "var(--rt-bg)",
+                        border: "1px solid var(--rt-line)",
+                        borderRadius: 12,
+                        overflowX: "auto",
+                        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                        fontSize: 13,
+                        lineHeight: 1.55,
+                        whiteSpace: "pre",
+                    }}
+                >
+                    {buf.join("\n")}
+                </pre>,
+            )
+            continue
+        }
+        const head = /^(#{1,4})\s+(.*)$/.exec(line.trim())
+        if (head) {
+            const lvl = head[1].length
+            const Tag = lvl <= 2 ? "h3" : "h4"
+            blocks.push(
+                <Tag
+                    key={key++}
+                    style={{
+                        margin: blocks.length ? "16px 0 8px" : "0 0 8px",
+                        fontSize: lvl === 1 ? 19 : lvl === 2 ? 17 : 15,
+                        fontWeight: 650,
+                        fontFamily: HEAD,
+                        letterSpacing: "-0.01em",
+                        maxWidth: "72ch",
+                    }}
+                >
+                    {mdInline(head[2], "h" + key)}
+                </Tag>,
+            )
+            i++
+            continue
+        }
+        if (/^(-{3,}|\*{3,}|_{3,})$/.test(line.trim())) {
+            blocks.push(<hr key={key++} style={{ border: 0, borderTop: "1px solid var(--rt-line)", margin: "14px 0" }} />)
+            i++
+            continue
+        }
+        // Simple table: header row + --- separator row.
+        if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1]) && lines[i + 1].includes("-")) {
+            const cells = (r) =>
+                r
+                    .trim()
+                    .replace(/^\||\|$/g, "")
+                    .split("|")
+                    .map((c) => c.trim())
+            const headCells = cells(line)
+            i += 2
+            const rows = []
+            while (i < lines.length && lines[i].includes("|") && lines[i].trim()) rows.push(cells(lines[i++]))
+            blocks.push(
+                <div key={key++} className="airt-scroll" style={{ overflowX: "auto", margin: "0 0 12px" }}>
+                    <table style={{ borderCollapse: "collapse", fontSize: 13.5, lineHeight: 1.5 }}>
+                        <thead>
+                            <tr>
+                                {headCells.map((c, j) => (
+                                    <th
+                                        key={j}
+                                        style={{
+                                            textAlign: "left",
+                                            padding: "6px 12px 6px 0",
+                                            borderBottom: "1px solid var(--rt-line2)",
+                                            fontWeight: 650,
+                                            whiteSpace: "nowrap",
+                                        }}
+                                    >
+                                        {mdInline(c, "th" + key + "-" + j)}
+                                    </th>
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {rows.map((r, ri) => (
+                                <tr key={ri}>
+                                    {r.map((c, j) => (
+                                        <td key={j} style={{ padding: "6px 12px 6px 0", borderBottom: "1px solid var(--rt-line)", verticalAlign: "top" }}>
+                                            {mdInline(c, "td" + key + "-" + ri + "-" + j)}
+                                        </td>
+                                    ))}
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>,
+            )
+            continue
+        }
+        if (/^\s*>\s?/.test(line)) {
+            const buf = []
+            while (i < lines.length && /^\s*>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ""))
+            blocks.push(
+                <blockquote
+                    key={key++}
+                    style={{
+                        margin: "0 0 12px",
+                        padding: "2px 0 2px 14px",
+                        borderLeft: "3px solid var(--rt-accent-soft)",
+                        color: "var(--rt-muted)",
+                        maxWidth: "72ch",
+                    }}
+                >
+                    {buf.map((ln, j) => (
+                        <div key={j}>{mdInline(ln, "q" + key + "-" + j)}</div>
+                    ))}
+                </blockquote>,
+            )
+            continue
+        }
+        const ul = /^\s*[-*+]\s+/.test(line)
+        const ol = /^\s*\d+[.)]\s+/.test(line)
+        if (ul || ol) {
+            const items = []
+            const test = ul ? /^\s*[-*+]\s+/ : /^\s*\d+[.)]\s+/
+            while (i < lines.length && test.test(lines[i])) items.push(lines[i++].replace(test, ""))
+            const Tag = ul ? "ul" : "ol"
+            blocks.push(
+                <Tag key={key++} style={{ margin: "0 0 12px", paddingLeft: 22, maxWidth: "72ch" }}>
+                    {items.map((it, j) => (
+                        <li key={j} style={{ marginBottom: 4 }}>
+                            {mdInline(it, "li" + key + "-" + j)}
+                        </li>
+                    ))}
+                </Tag>,
+            )
+            continue
+        }
+        const buf = [line]
+        i++
+        while (
+            i < lines.length &&
+            lines[i].trim() &&
+            !/^(#{1,4}\s|```|\s*>\s?|\s*[-*+]\s+|\s*\d+[.)]\s+)/.test(lines[i])
+        )
+            buf.push(lines[i++])
+        blocks.push(para(buf.join("\n")))
+    }
+    return <div>{blocks}</div>
+}
 const BLOCK_POS = [
     [29, 29],
     [71, 29],
@@ -3953,6 +4946,12 @@ function Block(props) {
         cls = ["rtb-lean", "rtb-lean", "rtb-lean", "rtb-lean"]
         goo = true
     }
+    if (state === "answering") {
+        // Dots unfold toward a line, gently, while text streams in.
+        cls = ["rtb-answer", "rtb-answer", "rtb-answer", "rtb-answer"]
+        goo = true
+    }
+    if (state === "listening") cls = ["rtb-listen", "rtb-listen", "rtb-listen", "rtb-listen"]
     if (state === "done") {
         cls = ["rtb-done", "rtb-done", "rtb-done", "rtb-done"]
         goo = true
@@ -3965,7 +4964,7 @@ function Block(props) {
         fills = [dim, dim, C.red, dim]
         cls = ["", "", "rtb-drop", ""]
     }
-    const delays = state === "connecting" ? [0, 0.25, 0.5, 0.75] : null
+    const delays = state === "connecting" || state === "listening" ? [0, 0.25, 0.5, 0.75] : null
     const dots =
         state === "offline"
             ? BLOCK_POS.map(([x, y], i) => <circle key={i} cx={x} cy={y} r="16" fill="none" strokeWidth="5" style={{ stroke: C.faint }} />)
@@ -4013,10 +5012,13 @@ const BRAND_CSS =
     ".rtb-spin{animation:rtbSpin 3.2s linear infinite}.rtb-lean{animation:rtbLean 1.6s ease-in-out infinite}" +
     ".rtb-done{animation:rtbDone 1.2s cubic-bezier(.5,0,.3,1.4) 1}.rtb-blink{animation:rtbBlink 1.4s ease-in-out infinite}" +
     ".rtb-drop{animation:rtbDrop 2.4s ease-in-out infinite}" +
+    ".rtb-answer{animation:rtbAnswer 1.8s ease-in-out infinite}.rtb-listen{animation:rtbListen 2s ease-in-out infinite}" +
     "@keyframes rtbBreathe{50%{transform:scale(.92)}}@keyframes rtbAppear{0%{transform:scale(0)}25%,100%{transform:scale(1)}}" +
     "@keyframes rtbSpin{to{transform:rotate(360deg)}}@keyframes rtbLean{50%{transform:translate(calc(var(--dx)*.45),calc(var(--dy)*.45))}}" +
     "@keyframes rtbDone{40%{transform:translate(var(--dx),var(--dy)) scale(1.2)}75%{transform:translate(0,0) scale(1.06)}}" +
     "@keyframes rtbBlink{50%{opacity:.2}}@keyframes rtbDrop{15%{transform:translateX(-3px)}25%{transform:translateX(3px)}40%,70%{transform:translate(8px,14px);opacity:.7}}" +
+    "@keyframes rtbAnswer{50%{transform:translate(calc(var(--dx)*.55),calc(var(--dy)*.2)) scale(.94)}}" +
+    "@keyframes rtbListen{0%,100%{transform:scale(1)}50%{transform:scale(1.14)}}" +
     "@media (prefers-reduced-motion: reduce){.rtb-breathe,.rtb-spin,circle[class^=rtb-]{animation:none !important}}"
 function Toggle(props) {
     const { label, on, onChange, disabled } = props
@@ -4031,7 +5033,8 @@ function Toggle(props) {
                 gap: 8,
                 background: "transparent",
                 border: 0,
-                padding: 0,
+                minHeight: 40,
+                padding: "6px 0",
                 color: disabled ? "var(--rt-faint)" : "var(--rt-muted)",
                 font: "inherit",
                 fontSize: 13,
@@ -4040,8 +5043,8 @@ function Toggle(props) {
         >
             <span
                 style={{
-                    width: 28,
-                    height: 16,
+                    width: 34,
+                    height: 20,
                     borderRadius: 16,
                     background: on && !disabled ? "#6E55F5" : "var(--rt-line)",
                     display: "flex",
@@ -4054,9 +5057,9 @@ function Toggle(props) {
             >
                 <span
                     style={{
-                        width: 12,
-                        height: 12,
-                        borderRadius: 12,
+                        width: 16,
+                        height: 16,
+                        borderRadius: 16,
                         background: on && !disabled ? "#FFFFFF" : "var(--rt-faint)",
                     }}
                 />
@@ -4076,7 +5079,7 @@ function Chip(props) {
                 background: "var(--rt-raised)",
                 border: "1px solid var(--rt-line)",
                 borderRadius: 999,
-                padding: "3px 4px 3px 10px",
+                padding: "2px 2px 2px 12px",
                 fontSize: 12,
                 color: "var(--rt-text)",
             }}
@@ -4104,9 +5107,11 @@ function Chip(props) {
                     border: 0,
                     color: "var(--rt-muted)",
                     cursor: "pointer",
-                    fontSize: 14,
+                    fontSize: 15,
                     lineHeight: 1,
-                    padding: "0 4px",
+                    width: 36,
+                    height: 36,
+                    padding: 0,
                 }}
             >
                 ×
@@ -4469,17 +5474,17 @@ const VIEWER_CSS =
     ".rt-view-card{width:min(1100px,100%);height:min(86vh,100%);display:flex;flex-direction:column;background:var(--rt-surface);border-radius:22px;box-shadow:var(--rt-shadow-lg);overflow:hidden}" +
     ".rt-view-head{display:flex;align-items:center;gap:8px;padding:12px 14px 12px 18px}" +
     ".rt-view-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:14px;color:var(--rt-text)}" +
-    ".rt-view-btn{border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-text);font:inherit;font-size:13px;font-weight:550;padding:7px 14px;cursor:pointer;text-decoration:none}" +
+    ".rt-view-btn{border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-text);font:inherit;font-size:13px;font-weight:550;min-height:40px;box-sizing:border-box;display:inline-flex;align-items:center;padding:9px 16px;cursor:pointer;text-decoration:none}" +
     ".rt-view-btn:hover{background:var(--rt-chip2)}" +
     ".rt-view-body{flex:1;min-height:0;padding:0 14px 14px}" +
     ".rt-view-scroll{height:100%;overflow:auto;border-radius:14px;background:var(--rt-raised)}" +
     ".rt-view-code{margin:0;padding:16px 18px;font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--rt-text);white-space:pre-wrap;word-break:break-word}" +
-    ".rt-tok-k{color:var(--rt-accent-soft);font-weight:600}.rt-tok-s{color:#2F9E6E}.rt-tok-n{color:#C0702A}.rt-tok-c{color:var(--rt-faint);font-style:italic}" +
+    ".rt-tok-k{color:var(--rt-accent-soft);font-weight:600}.rt-tok-s{color:#1E7A4F}.rt-tok-n{color:#9A5410}.rt-tok-c{color:var(--rt-faint);font-style:italic}" +
     ".rt-root:not([data-theme=light]) .rt-tok-s{color:#7EE0A8}.rt-root:not([data-theme=light]) .rt-tok-n{color:#FFB98A}" +
     ".rt-view-table{border-collapse:collapse;font-size:12.5px;color:var(--rt-text)}.rt-view-table td,.rt-view-table th{padding:6px 12px;text-align:left;white-space:nowrap;box-shadow:inset 0 -1px 0 var(--rt-line)}" +
     ".rt-view-table th{position:sticky;top:0;background:var(--rt-raised);font-weight:600}" +
     ".rt-view-note{display:grid;place-items:center;height:100%;padding:24px;text-align:center;color:var(--rt-muted);font-size:14px}" +
-    ".rt-file{display:inline-flex;align-items:center;gap:6px;max-width:260px;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-text);font:inherit;font-size:12px;padding:5px 11px;cursor:pointer}" +
+    ".rt-file{display:inline-flex;align-items:center;gap:6px;max-width:260px;min-height:36px;box-sizing:border-box;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-text);font:inherit;font-size:12px;padding:8px 12px;cursor:pointer}" +
     ".rt-file:hover{background:var(--rt-chip2)}.rt-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
 
 function FileIcon() {
@@ -4609,7 +5614,7 @@ function MediaList(props) {
     )
 }
 function EmptyState(props) {
-    const { conn, narrow, viaMac } = props
+    const { conn, narrow, viaMac, hostPicker, hostName, pickedName, relayReady, listening } = props
     const steps = [
         ["Install the extension", "Load the Roundtable Bridge folder in chrome://extensions with Developer mode on."],
         ["Sign in once", "Open ChatGPT, Claude, Gemini and Muse in this browser and sign in to each."],
@@ -4622,23 +5627,36 @@ function EmptyState(props) {
                 flexDirection: "column",
                 alignItems: "center",
                 textAlign: "center",
-                padding: narrow ? "36px 0 12px" : "9vh 0 24px",
+                padding: narrow ? "min(9vh, 64px) 0 12px" : "min(9vh, 64px) 0 24px",
                 gap: 16,
             }}
         >
-            <Block size={narrow ? 56 : 72} state={conn === "connected" || viaMac ? "idle" : "connecting"} />
-            <div
+            <Block
+                size={narrow ? 56 : 72}
+                state={
+                    conn === "connected" || viaMac
+                        ? listening
+                            ? "listening"
+                            : "idle"
+                        : conn === "denied"
+                          ? "needs"
+                          : conn === "missing"
+                            ? "offline"
+                            : "connecting"
+                }
+            />
+            <h1
                 style={{
                     fontSize: narrow ? 28 : 42,
                     fontWeight: 600,
                     fontFamily: HEAD,
                     letterSpacing: "-0.035em",
                     lineHeight: 1.05,
-                    marginTop: 8,
+                    margin: "8px 0 0",
                 }}
             >
                 Ask once. Pick who answers.
-            </div>
+            </h1>
             <div style={{ color: C.muted, maxWidth: 480, lineHeight: 1.6, fontSize: 15 }}>
                 Your own AI accounts, side by side in one place. Pick one or several; each answer gets its own tab.
             </div>
@@ -4656,9 +5674,17 @@ function EmptyState(props) {
                         textAlign: "left",
                     }}
                 >
-                    {viaMac
-                        ? "Messages go through your iMac. Keep it awake with Roundtable open in Chrome."
-                        : "To use Roundtable on your phone, turn on Phone relay in Settings, here and on your iMac."}
+                    <div>
+                        {viaMac
+                            ? "Messages go through " +
+                              (hostName || "your Mac") +
+                              (pickedName && pickedName !== hostName ? " (" + pickedName + " is offline)" : "") +
+                              ". Keep it awake with Roundtable open in Chrome."
+                            : relayReady
+                              ? "Waiting for " + (pickedName || "your Mac") + ". Keep it awake with Roundtable open in Chrome."
+                              : "To use Roundtable on your phone, turn on Phone relay in Settings here and on each Mac."}
+                    </div>
+                    {hostPicker && <div style={{ marginTop: 10 }}>{hostPicker}</div>}
                 </div>
             )}
             {conn !== "connected" && !narrow && (

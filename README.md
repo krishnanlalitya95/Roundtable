@@ -7,7 +7,7 @@ Live at https://theroundtable.space
 - `source/Roundtable.jsx`: the Roundtable page. `source/projects.js`: projects and their GitHub log.
   `source/main.tsx`: which models each AI offers. Rebuild with `source/build.sh`.
 - `brand/`: the Roundtable Block mark — four dots in a square, Iris ramp (SVG and PNG icons)
-- `extension/`: Roundtable Bridge 0.11.0 (ID lljgobmdnpkllpmfahfccdbnkjemecik); load unpacked in chrome://extensions
+- `extension/`: Roundtable Bridge 0.12.0 (ID lljgobmdnpkllpmfahfccdbnkjemecik); load unpacked in chrome://extensions
 
 ## How it works
 
@@ -28,3 +28,10 @@ Live at https://theroundtable.space
 - **Connectors.** The Connectors panel shows the apps each AI has connected on your account. The extension opens each
   site's own connectors page in a background tab and reads the list; it never connects or removes anything.
   Claude, ChatGPT and Gemini have these pages; Meta documents Muse's connectors only in its phone app.
+
+- **Context carries.** Follow-ups resume each AI's own site chat; attachments stay in the same thread, and an AI
+  starting fresh or joining a chat late is given the earlier conversation and project log it has not seen.
+- **Phone relay, more than one computer.** Name each computer that answers (for example iMac, MacBook Air), turn on
+  "This computer answers" on each, and pick from the phone which one a message goes through.
+- **Type and colour.** Plus Jakarta Sans across the site and the extension. Block mark in the Iris ramp; amber means
+  needs you, red means error, connected/ready is Iris — no other signal colours.

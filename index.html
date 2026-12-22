@@ -17,14 +17,26 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <style>
   html, body { margin: 0; height: 100%; background: #0C0B14; }
+  html[data-theme="light"], html[data-theme="light"] body { background: #F6F5FB; }
   body { -webkit-font-smoothing: antialiased; }
 </style>
+<script>
+  // Paint the saved theme before the app loads, so light mode never flashes dark.
+  try {
+    var saved = JSON.parse(localStorage.getItem("airt.v1") || "{}");
+    if (saved && saved.theme === "light") {
+      document.documentElement.setAttribute("data-theme", "light");
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", "#F6F5FB");
+    }
+  } catch (e) {}
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,400..800;1,400..800&display=swap">
 </head>
 <body>
 <div id="root"></div>
-<script src="app.js?v=bba6d9114c"></script>
+<script src="app.js?v=073bd4e36f"></script>
 </body>
 </html>

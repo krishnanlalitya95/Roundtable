@@ -41,14 +41,17 @@ const AIRT_PROVIDERS = {
       "button[aria-label*='Add photos' i]",
       "button[aria-label*='tools' i]"
     ],
-    tools: { image: ["Create image"], build: ["Canvas"] },
+    tools: { image: ["Create image", "Generate image", "Create images", "Images", "Image"], build: ["Canvas"] },
+    capabilities: { chat: "yes", build: "yes", image: "yes", video: "no", gif: "code" },
+    userTurns: ["[data-message-author-role='user']", "article[data-testid^='conversation-turn'] [data-message-author-role='user']"],
+    mediaPending: ["[aria-busy='true']", "[data-testid*='image' i][class*='loading' i]", "[class*='skeleton' i]"],
     // Once a tool is on, the composer shows it as a chip with a remove button.
     toolOn: { image: ["button[aria-label='Remove Create image']", "button[aria-label^='Remove'][aria-label*='image' i]"], build: ["button[aria-label^='Remove Canvas']"] },
     // Tool chips that change what kind of answer comes back, and the Roundtable mode each one
     // belongs to. Before every send, any that don't match the mode are switched off.
     // Files ChatGPT made show as cards with a Download button (checked Dec 21: PDF, CSV,
     // Word, Excel, PowerPoint and HTML). Pressing it hands Roundtable the file.
-    fileSteps: [{ each: "button[aria-label='Download file']" }],
+    fileSteps: [{ each: "button[aria-label='Download file'], button[aria-label='Download image'], button[aria-label^='Download image' i], a[download][href*='oaiusercontent']" }],
     toolChips: [
       { sel: "button[aria-label='Remove Create image']", modes: ["image"] },
       { sel: "button[aria-label^='Remove Canvas']", modes: ["build"] },
@@ -60,7 +63,11 @@ const AIRT_PROVIDERS = {
       url: "https://chatgpt.com/#settings/Plugins",
       manage: "https://chatgpt.com/#settings/Plugins",
       steps: [["Settings"], ["Plugins", "Apps", "Connectors", "Apps & Connectors"]],
-      scope: ["[role='dialog']"]
+      scope: ["[role='dialog']", "main"],
+      dialogHeading: "^(plugins|apps|connectors|apps & connectors)$",
+      connectedSection: ["your (apps|plugins|connectors)", "^connected", "installed"],
+      availableSection: ["discover", "available", "browse", "all (apps|plugins|connectors)"],
+      listedMeans: "listed"
     },
     history: {
       listUrl: "https://chatgpt.com/",
@@ -96,12 +103,18 @@ const AIRT_PROVIDERS = {
     // Claude makes artifacts on its own when asked to build, so no tool switch is needed.
     toolsButton: [],
     tools: {},
+    capabilities: { chat: "yes", build: "yes", image: "no", video: "no", gif: "code" },
+    userTurns: ["[data-testid='user-message']"],
+    mediaPending: ["[aria-busy='true']", "[class*='skeleton' i]"],
     // Connectors: claude.ai/customize/connectors/yours lists the ones you've added.
     connectors: {
       url: "https://claude.ai/customize/connectors/yours",
       manage: "https://claude.ai/customize/connectors",
       steps: [],
-      scope: ["main"]
+      scope: ["main"],
+      connectedSection: ["your connectors", "^connected", "added by you"],
+      availableSection: ["discover", "available", "browse", "directory"],
+      listedMeans: "on"
     },
     history: {
       listUrl: "https://claude.ai/recents",
@@ -139,7 +152,10 @@ const AIRT_PROVIDERS = {
     uploading: ["uploader-file-preview [role='progressbar']", "mat-progress-spinner", "[aria-label*='Uploading' i]"],
     // Dec 21: "Upload & tools" opens a menu with Create image, Create video and more.
     toolsButton: ["button[aria-label='Upload & tools']", "toolbox-drawer button", "button[aria-label*='Tools' i]", "button[data-test-id*='toolbox' i]"],
-    tools: { image: ["Create image"], video: ["Create video"], gif: ["Create video"], build: ["Canvas"] },
+    tools: { image: ["Create image", "Generate image", "Create images", "Images", "Image"], video: ["Create video", "Generate video", "Create videos", "Videos", "Video"], gif: ["Create video", "Generate video", "Videos"], build: ["Canvas"] },
+    capabilities: { chat: "yes", build: "yes", image: "yes", video: "plan", gif: "video" },
+    userTurns: ["user-query"],
+    mediaPending: ["[aria-busy='true']", "mat-progress-spinner", "[class*='skeleton' i]", "[class*='generating' i]", "[data-test-id*='generating' i]"],
     toolOn: { image: ["button[aria-label='Deselect Images']"], video: ["button[aria-label='Deselect Videos']"], gif: ["button[aria-label='Deselect Videos']"], build: ["button[aria-label='Deselect Canvas']"] },
     toolChips: [
       { sel: "button[aria-label='Deselect Images']", modes: ["image"] },
@@ -148,14 +164,19 @@ const AIRT_PROVIDERS = {
       // Any other tool Gemini shows as a chip (Deep Research, Music and the like).
       { sel: "button[aria-label^='Deselect']", modes: [] }
     ],
+    fileSteps: [{ each: "button[aria-label^='Download' i], a[download][href*='googleusercontent'], button[data-test-id*='download' i]" }],
     // "Create video" also lives in the sidebar.
     sideTools: { video: ["Create video"], gif: ["Create video"] },
     // Connected Apps: Customize > Connectors in the sidebar; gemini.google.com/apps lists them all.
     connectors: {
       url: "https://gemini.google.com/apps",
       manage: "https://gemini.google.com/apps",
-      steps: [["Connectors"]],
-      scope: ["main", "body"]
+      steps: [["Customize"], ["Connectors"]],
+      scope: ["main"],
+      panelHeading: "^(connectors|connected apps|apps)$",
+      connectedSection: ["your connectors", "^connected", "connected apps"],
+      availableSection: ["discover", "available", "browse", "all connectors"],
+      listedMeans: "listed"
     },
     history: {
       listUrl: "https://gemini.google.com/app",
@@ -201,13 +222,18 @@ const AIRT_PROVIDERS = {
     // Roundtable does for these modes. ("Attach file", the "+", opens a file picker.)
     toolsButton: [],
     tools: {},
+    capabilities: { chat: "yes", build: "words", image: "words", video: "words", gif: "words" },
+    userTurns: ["[data-message-role='user']"],
+    mediaPending: ["[aria-busy='true']", "[class*='skeleton' i]", "[data-testid*='generating' i]"],
     // Meta documents Muse's connectors (Settings > Connectors) only in its phone app.
     // This tries the same labels on the website, which may not have them.
     connectors: {
       url: "https://muse.ai/",
       manage: "https://muse.ai/",
-      steps: [["Settings"], ["Connectors"]],
-      scope: ["[role='dialog']", "main", "body"]
+      steps: [],
+      scope: [],
+      notReadable: true,
+      listedMeans: "listed"
     },
     history: {
       listUrl: "https://muse.ai/",
@@ -227,7 +253,7 @@ const AIRT_MENU_ITEMS = ["[role='menuitemradio']", "[role='menuitemcheckbox']", 
 
 // Where generated pictures and files may be stored, so the extension can copy
 // them into Roundtable.
-const AIRT_MEDIA_HOSTS = [/\.googleusercontent\.com$/, /\.oaiusercontent\.com$/, /^chatgpt\.com$/, /\.chatgpt\.com$/, /\.fbcdn\.net$/, /^muse\.ai$/, /\.muse\.ai$/, /^claude\.ai$/, /\.claude\.ai$/];
+const AIRT_MEDIA_HOSTS = [/\.googleusercontent\.com$/, /\.googlevideo\.com$/, /^storage\.googleapis\.com$/, /\.oaiusercontent\.com$/, /^chatgpt\.com$/, /\.chatgpt\.com$/, /\.fbcdn\.net$/, /^muse\.ai$/, /\.muse\.ai$/, /^meta\.ai$/, /\.meta\.ai$/, /^claude\.ai$/, /\.claude\.ai$/, /\.anthropic\.com$/];
 
 function airtProviderForHost(host) {
   for (const [id, p] of Object.entries(AIRT_PROVIDERS)) {
@@ -315,12 +341,41 @@ function airtProviderForHost(host) {
     return [];
   }
 
+  // Union of every selector (not first-match wins): sites mix old and new
+  // markup, and the reply may only match a later selector. Nested matches
+  // collapse to the outermost element, in page order.
+  function unionOf(selectors, root) {
+    const found = [];
+    for (const s of selectors || []) {
+      try {
+        (root || document).querySelectorAll(s).forEach((el) => !found.includes(el) && found.push(el));
+      } catch (e) {}
+    }
+    const outer = found.filter((a) => !found.some((b) => b !== a && b.contains(a)));
+    outer.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    return outer;
+  }
+
   function responses() {
-    return allOf(P.responses);
+    return unionOf(P.responses);
   }
 
   function turnCount() {
-    return allOf(P.responseTurns).length;
+    return unionOf(P.responseTurns).length;
+  }
+
+  function userTurns() {
+    return unionOf(P.userTurns || []);
+  }
+  const squash = (v) => (v || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  // Does this user turn echo the prompt we sent? (Sites may trim long prompts,
+  // so check the start and the end.)
+  function echoesPrompt(el, prompt) {
+    if (!el || !prompt) return false;
+    const text = squash(el.innerText || "");
+    const whole = squash(prompt);
+    if (!text || !whole) return false;
+    return text.includes(whole.slice(0, 60)) || text.includes(whole.slice(-60)) || whole.includes(text.slice(0, 60));
   }
 
   let currentPrompt = "";
@@ -395,7 +450,16 @@ function airtProviderForHost(host) {
       return items.slice(lastUser + 1).filter((el) => el.matches(P.replyGroup.assistant));
     }
     const all = responses();
-    return all.length ? [all[all.length - 1]] : [];
+    if (!all.length) return [];
+    const users = userTurns();
+    if (users.length) {
+      const lastUser = users[users.length - 1];
+      const after = all.filter((el) => lastUser.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+      // No reply after the latest user message yet: say so, don't hand back
+      // the previous answer as if it were new.
+      return after.length ? [after[after.length - 1]] : [];
+    }
+    return [all[all.length - 1]];
   }
   function lastResponseText() {
     const parts = replyParts();
@@ -413,7 +477,17 @@ function airtProviderForHost(host) {
   }
 
   function isGenerating() {
-    if (P.streaming && document.querySelector(P.streaming)) return true;
+    if (mediaPending()) return true;
+    if (P.streaming) {
+      // Only the last turn counts: an old incomplete turn left in the page
+      // must not make every later reply look like it's still streaming.
+      const users = userTurns();
+      const lastUser = users.length ? users[users.length - 1] : null;
+      const hits = Array.from(document.querySelectorAll(P.streaming));
+      const last = lastResponseEl();
+      const relevant = hits.filter((el) => !lastUser || (lastUser.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) || (last && (el.contains(last) || last.contains(el))));
+      if (relevant.length) return true;
+    }
     if (P.busyText) {
       // Look only at the end of the message list, where the "is responding" line sits.
       const scope = first(P.busyScope || ["main"]);
@@ -452,29 +526,52 @@ function airtProviderForHost(host) {
   // The reply's own buttons (Copy, Redo and the like) appear when it's finished.
   // They sit near the reply, not always inside it, so look further up, but
   // never in a block that holds another reply.
+  // The whole turn around a reply: climb until the ancestor holds the reply's
+  // done-actions (Copy/Redo…) without also holding another reply. Media and
+  // file cards often sit in this container, outside the text element itself.
+  function turnContainer(el) {
+    if (!el) return null;
+    let node = el;
+    for (let i = 0; i < 16 && node && node !== document.body && node.tagName !== "MAIN"; i++, node = node.parentElement) {
+      if (unionOf(P.responses, node).length > 1) break;
+      if ((P.done || []).some((s) => { try { return Array.from(node.querySelectorAll(s)).some(visible); } catch (e) { return false; } })) return node;
+    }
+    // No done-actions found: stay with the known turn element, not a huge
+    // ancestor that might hold the sidebar or the composer's attachments.
+    for (const sel of P.responseTurns || []) {
+      try {
+        const hit = el.closest(sel);
+        if (hit) return hit;
+      } catch (e) {}
+    }
+    return el;
+  }
+
   function replyFinished(el) {
     if (!el || !(P.done && P.done.length)) return false;
-    let node = el;
-    // Gemini keeps them about twelve levels above the reply text, so climb far enough.
-    for (let i = 0; i < 16 && node && node !== document.body; i++, node = node.parentElement) {
-      let replies = 0;
-      for (const s of P.responses) {
-        try {
-          replies = Math.max(replies, node.querySelectorAll(s).length + (node.matches(s) ? 1 : 0));
-        } catch (e) {}
+    const box = turnContainer(el);
+    if (!box) return false;
+    return (P.done || []).some((s) => {
+      try {
+        return Array.from(box.querySelectorAll(s)).some(visible);
+      } catch (e) {
+        return false;
       }
-      if (replies > 1) return false;
-      for (const s of P.done) {
-        let hits = [];
-        try {
-          hits = Array.from(node.querySelectorAll(s));
-        } catch (e) {
-          continue;
-        }
-        if (hits.some(visible)) return true;
-      }
+    });
+  }
+
+  // A picture/video still being made: progress, skeleton, aria-busy, or a
+  // "creating/generating…" placeholder inside the last turn.
+  function mediaPending() {
+    const box = lastTurn();
+    if (!box) return false;
+    for (const s of P.mediaPending || ["[aria-busy='true']"]) {
+      try {
+        if (Array.from(box.querySelectorAll(s)).some(visible)) return true;
+      } catch (e) {}
     }
-    return false;
+    const lines = (box.innerText || "").split("\n").map((t) => t.trim()).filter(Boolean);
+    return lines.some((t) => t.length < 90 && /^(creating|generating|rendering|making|drawing|working on).*(image|picture|video|gif|artwork)?[.…]*$/i.test(t));
   }
 
   async function waitFor(fn, timeoutMs, stepMs = 250) {
@@ -489,7 +586,7 @@ function airtProviderForHost(host) {
 
   function report(type, data) {
     try {
-      const sent = chrome.runtime.sendMessage({ type, provider: providerId, ...data });
+      const sent = chrome.runtime.sendMessage({ type, provider: providerId, chatUrl: location.href, ...data });
       // Nobody answers these, and Chrome counts an unanswered message as an error.
       if (sent && sent.catch) sent.catch(() => {});
     } catch (e) {
@@ -575,15 +672,20 @@ function airtProviderForHost(host) {
     return !toolChipsOn().some((c) => !c.modes.includes(mode));
   }
 
+  // Returns { status: "on" | "words-only" | "failed", reason } so the run can
+  // say honestly whether the site's own tool was switched on.
+  function planUpsell() {
+    const dialogs = Array.from(document.querySelectorAll("[role='dialog'], [role='alertdialog'], .cdk-overlay-container, [data-radix-popper-content-wrapper]")).filter(visible);
+    return dialogs.some((d) => /google ai (pro|ultra|plan)|upgrade|subscribe|get veo|try veo|ai premium/i.test(d.innerText || ""));
+  }
+
   async function selectTool(mode) {
     const labels = (P.tools && P.tools[mode]) || [];
-    // No button for this on the site (Muse): the request is made in words, which works.
-    if (!labels.length) return null;
-    if (toolIsOn(mode)) return null;
+    const cap = (P.capabilities || {})[mode];
+    if (!labels.length) return { status: "words-only", reason: cap === "code" ? "made with code/files" : "no tool button on this site" };
+    if (toolIsOn(mode)) return { status: "on" };
     const toolsButton = first(P.toolsButton);
     if (toolsButton) {
-      // Menus built from plain buttons (ChatGPT) have no menu roles, so also take
-      // whatever became clickable when the menu opened.
       const before = new Set(Array.from(document.querySelectorAll("button, [role='button'], [role^='menuitem']")).filter(visible));
       toolsButton.click();
       await sleep(700);
@@ -595,7 +697,10 @@ function airtProviderForHost(host) {
         match.click();
         await waitFor(() => !(P.toolOn && P.toolOn[mode]) || toolIsOn(mode), 3000, 200);
         await sleep(300);
-        return null;
+        if ((mode === "video" || mode === "gif") && planUpsell())
+          throw new Error(P.name + " video needs a Google AI plan on this account, so nothing was sent there.");
+        if (P.toolOn && P.toolOn[mode] && !toolIsOn(mode)) return { status: "failed", reason: "the tool chip never appeared" };
+        return { status: "on" };
       }
       pressEscape();
       await sleep(200);
@@ -607,11 +712,12 @@ function airtProviderForHost(host) {
       if (match) {
         match.click();
         await sleep(1500);
-        return null;
+        if ((mode === "video" || mode === "gif") && planUpsell())
+          throw new Error(P.name + " video needs a Google AI plan on this account, so nothing was sent there.");
+        return { status: "on" };
       }
     }
-    // The request still goes in words, which these sites follow, so don't warn about it.
-    return null;
+    return { status: "failed", reason: "couldn’t find the " + (MODE_WORD[mode] || mode) + " tool in the menu" };
   }
 
   // ---------- Attachments ----------
@@ -794,7 +900,14 @@ function airtProviderForHost(host) {
     if (!url) return null;
     if (url.startsWith("data:")) return url.length < max * 1.4 ? url : null;
     try {
-      const res = await fetch(url, { credentials: "include" });
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 30000);
+      let res;
+      try {
+        res = await fetch(url, { credentials: "include", signal: ctl.signal });
+      } finally {
+        clearTimeout(timer);
+      }
       if (res.ok) {
         if (Number(res.headers.get("content-length") || 0) > max) return null;
         const blob = await res.blob();
@@ -804,7 +917,10 @@ function airtProviderForHost(host) {
     } catch (e) {}
     // Cross-site picture: ask the extension, which may read the hosts listed in providers.js.
     try {
-      const res = await chrome.runtime.sendMessage({ type: "fetchMedia", url });
+      const res = await Promise.race([
+        chrome.runtime.sendMessage({ type: "fetchMedia", url }),
+        new Promise((r) => setTimeout(() => r(null), 35000)),
+      ]);
       return res && res.data ? res.data : null;
     } catch (e) {
       return null;
@@ -814,7 +930,17 @@ function airtProviderForHost(host) {
   // Some sites (Gemini) show pictures from a short-lived in-page address that can't
   // be downloaded. The picture on screen is still the full image, so copy it.
   function copyDrawn(img) {
-    if (!img || !img.complete || !img.naturalWidth) return null;
+    if (!img) return null;
+    if (img.tagName === "CANVAS") {
+      try {
+        const png = img.toDataURL("image/png");
+        const data = png.length < MAX_MEDIA_BYTES * 1.37 ? png : img.toDataURL("image/jpeg", 0.92);
+        return data.length < MAX_MEDIA_BYTES * 1.37 ? data : null;
+      } catch (e) {
+        return null;
+      }
+    }
+    if (!img.complete || !img.naturalWidth) return null;
     try {
       const c = document.createElement("canvas");
       c.width = img.naturalWidth;
@@ -829,22 +955,53 @@ function airtProviderForHost(host) {
   }
 
   function lastTurn() {
-    const turns = allOf(P.responseTurns);
+    const parts = replyParts();
+    if (parts.length) return turnContainer(parts[parts.length - 1]);
+    const turns = unionOf(P.responseTurns);
     if (turns.length) return turns[turns.length - 1];
     const r = responses();
     return r.length ? r[r.length - 1] : null;
   }
 
-  // Pictures and files in the latest reply, from every part of it.
+  // Pictures and files in the latest reply, searching the whole turn
+  // container of every part (media often sits outside the text element).
   function replyMedia() {
-    if (!P.replyGroup) return mediaIn(lastTurn());
+    const parts = replyParts();
+    const boxes = parts.length ? parts.map(turnContainer).filter(Boolean) : [lastTurn()].filter(Boolean);
     const seen = new Set();
-    return replyParts()
+    return boxes
       .flatMap(mediaIn)
       .filter((m, i) => {
-        const key = m.url || m.kind + ":" + (m.alt || "") + ":" + i;
+        const key = m.url || m.poster || m.kind + ":" + (m.alt || "") + ":" + i;
         return !seen.has(key) && seen.add(key);
       });
+  }
+
+  // Query inside shadow DOM too (bounded), where some players/cards live.
+  function queryDeep(root, selector) {
+    const out = [];
+    const queue = [root];
+    let visited = 0;
+    while (queue.length && visited < 4000) {
+      const node = queue.shift();
+      visited += 1;
+      try {
+        node.querySelectorAll(selector).forEach((el) => !out.includes(el) && out.push(el));
+        node.querySelectorAll("*").forEach((el) => el.shadowRoot && queue.push(el.shadowRoot));
+      } catch (e) {}
+    }
+    return out;
+  }
+  function bestSrc(img) {
+    const srcset = img.getAttribute("srcset") || img.getAttribute("data-srcset") || "";
+    let best = "";
+    let bestW = -1;
+    for (const part of srcset.split(",")) {
+      const bits = part.trim().split(/\s+/);
+      const w = parseInt((bits[1] || "").replace(/[^0-9]/g, ""), 10) || 0;
+      if (bits[0] && w >= bestW) { bestW = w; best = bits[0]; }
+    }
+    return img.currentSrc || best || img.getAttribute("data-src") || img.src || "";
   }
 
   // A file name in a label such as "Open animated video kitten-dancing.mp4".
@@ -854,42 +1011,54 @@ function airtProviderForHost(host) {
     if (!turn) return [];
     const found = [];
     const seen = new Set();
-    // Videos that show as a still picture until they're pointed at (Muse).
     const wraps = [];
     for (const sel of P.videoWrap || []) {
       try {
-        turn.querySelectorAll(sel).forEach((w) => !wraps.some((x) => x.contains(w) || w.contains(x)) && wraps.push(w));
+        queryDeep(turn, sel).forEach((w) => !wraps.some((x) => x.contains(w) || w.contains(x)) && wraps.push(w));
       } catch (e) {}
     }
-    wraps.forEach((w) => {
-      const v = w.querySelector("video");
-      const src = v ? v.currentSrc || v.src : "";
-      const key = src || "wrap:" + wraps.indexOf(w);
+    wraps.forEach((w, wi) => {
+      const v = queryDeep(w, "video")[0] || w.querySelector("video");
+      const src = v ? v.currentSrc || v.src || (v.querySelector("source") || {}).src || "" : "";
+      const poster = v ? v.poster || "" : "";
+      const key = src || poster || "wrap:" + wi;
       if (seen.has(key)) return;
       seen.add(key);
-      found.push({ kind: "video", url: src, alt: nameIn(w.getAttribute("aria-label")) || "video.mp4", wrap: w });
+      found.push({ kind: "video", url: src, poster, alt: nameIn(w.getAttribute("aria-label")) || "video.mp4", wrap: w, video: v || null });
     });
-    turn.querySelectorAll("img").forEach((img) => {
-      if (wraps.some((w) => w.contains(img))) return; // a video's still, not a picture
-      const src = img.currentSrc || img.src;
+    queryDeep(turn, "img").forEach((img) => {
+      if (wraps.some((w) => w.contains(img))) return;
+      const src = bestSrc(img);
       if (!src || seen.has(src) || src.startsWith("data:image/svg")) return;
       const w = img.naturalWidth || img.width || 0;
       const h = img.naturalHeight || img.height || 0;
-      if (w < 120 && h < 120) return; // icons and avatars
+      const iconish = /(favicon|icon|logo|avatar|sprite|emoji)/i.test(src) || /(icon|logo|avatar)/i.test(img.alt || "");
+      // A fresh reply's picture may not have loaded its size yet: only drop
+      // small images that also look like icons/avatars.
+      if (w && h && w < 120 && h < 120 && iconish) return;
+      if (!w && !h && iconish) return;
       seen.add(src);
       found.push({ kind: /\.gif(\?|$)/i.test(src) ? "gif" : "image", url: src, alt: img.alt || "", img });
     });
-    turn.querySelectorAll("video").forEach((v, vi) => {
-      if (wraps.some((w) => w.contains(v))) return;
-      const src = v.currentSrc || v.src || (v.querySelector("source") || {}).src || "";
-      const key = src || "video:" + vi;
+    queryDeep(turn, "canvas").forEach((c, ci) => {
+      if ((c.width || 0) < 120 && (c.height || 0) < 120) return;
+      const key = "canvas:" + ci + ":" + c.width + "x" + c.height;
       if (seen.has(key)) return;
       seen.add(key);
-      found.push({ kind: "video", url: src, alt: "" });
+      found.push({ kind: "image", url: "", alt: "picture.png", img: c });
     });
-    turn.querySelectorAll("a[href]").forEach((a) => {
+    queryDeep(turn, "video").forEach((v, vi) => {
+      if (wraps.some((w) => w.contains(v))) return;
+      const src = v.currentSrc || v.src || v.getAttribute("data-src") || (v.querySelector("source") || {}).src || "";
+      const poster = v.poster || "";
+      const key = src || poster || "video:" + vi;
+      if (seen.has(key)) return;
+      seen.add(key);
+      found.push({ kind: "video", url: src, poster, alt: "", video: v });
+    });
+    queryDeep(turn, "a[href]").forEach((a) => {
       const href = a.href;
-      if (seen.has(href)) return;
+      if (!href || seen.has(href)) return;
       if (a.hasAttribute("download") || /\.(gif|mp4|webm|mov|png|jpe?g|webp|zip|pdf)(\?|$)/i.test(href)) {
         seen.add(href);
         const m = href.match(/\.(gif|mp4|webm|mov)(\?|$)/i);
@@ -950,7 +1119,7 @@ function airtProviderForHost(host) {
         const targets = [];
         for (const part of parts) {
           try {
-            part.querySelectorAll(step.each).forEach((el) => visible(el) && !targets.includes(el) && targets.push(el));
+            queryDeep(part, step.each).forEach((el) => visible(el) && !targets.includes(el) && targets.push(el));
           } catch (e) {}
         }
         for (const el of targets.slice(0, 8)) {
@@ -1054,10 +1223,15 @@ function airtProviderForHost(host) {
     let videos = 0;
     let total = 0;
     let droppedData = 0;
+    let lost = 0;
     if (list.length > 12) droppedData += list.length - 12;
+    // Bring the reply into view so lazy media actually loads before copying.
+    try { const t = lastTurn(); if (t) t.scrollIntoView({ block: "end" }); } catch (e) {}
     for (const m of list.slice(0, 12)) {
-      const item = { kind: m.kind, name: m.alt || "", url: /^https:\/\//.test(m.url) ? m.url : "" };
+      const item = { kind: m.kind, name: m.alt || "", url: /^https:\/\//.test(m.url || "") ? m.url : "" };
       if ((m.kind === "image" || m.kind === "gif") && images < 6) {
+        if (m.img && m.img.tagName === "IMG" && !m.img.complete)
+          await waitFor(() => m.img.complete && m.img.naturalWidth, 5000, 200);
         const data = (await grab(m.url)) || copyDrawn(m.img);
         if (data && total + data.length <= 48 * 1024 * 1024) {
           item.data = data;
@@ -1065,20 +1239,37 @@ function airtProviderForHost(host) {
           images += 1;
         } else if (data) droppedData += 1;
       }
-      // Videos come across too, so they play in Roundtable, up to a size a message can carry.
       if (m.kind === "video" && videos < 2) {
         if (!m.url && m.wrap) m.url = await wakeVideo(m.wrap);
         if (!item.url && /^https:\/\//.test(m.url || "")) item.url = m.url;
+        if (m.video && m.video.readyState < 1) await waitFor(() => m.video.readyState >= 1, 5000, 200);
         const data = await grab(m.url, MAX_VIDEO_BYTES);
         if (data && total + data.length <= 48 * 1024 * 1024) {
           item.data = data;
           total += data.length;
           videos += 1;
         } else if (data) droppedData += 1;
+        // Poster as a fallback picture when the video itself can't be copied.
+        if (!item.data && !item.url && m.poster) {
+          const posterData = await grab(m.poster);
+          if (posterData && total + posterData.length <= 48 * 1024 * 1024) {
+            item.kind = "image";
+            item.name = item.name || "video-poster.jpg";
+            item.data = posterData;
+            total += posterData.length;
+          } else if (/^https:\/\//.test(m.poster)) {
+            item.kind = "image";
+            item.url = m.poster;
+          }
+        }
       }
-      if (item.url || item.data || item.name) out.push(item);
+      if (item.url || item.data) out.push(item);
+      else lost += 1;
     }
-    if (droppedData) out.warning = "Some pictures or videos were too large to copy into Roundtable; open the chat on " + P.name + " for them.";
+    const warnings = [];
+    if (droppedData) warnings.push("Some pictures or videos were too large to copy into Roundtable; open the chat on " + P.name + " for them.");
+    if (lost) warnings.push(lost + " picture" + (lost > 1 ? "s" : "") + "/video" + (lost > 1 ? "s" : "") + " in the reply couldn’t be copied or linked. Open the chat on " + P.name + " to see " + (lost > 1 ? "them" : "it") + ".");
+    if (warnings.length) out.warning = warnings.join(" ");
     return out;
   }
 
@@ -1109,12 +1300,12 @@ function airtProviderForHost(host) {
       // Match the site's tools to this request's mode, every time.
       const cleared = await clearOtherTools(mode || "chat");
       if (!cleared) throw new Error(`${P.name} still has another tool switched on, so nothing was sent. Switch it off on ${P.host} and send again.`);
+      let toolStatus = null;
       if (mode && mode !== "chat") {
-        const w = await selectTool(mode);
-        if (w) warnings.push(w);
+        toolStatus = await selectTool(mode);
         await waitFor(() => first(P.input), 10000);
-        if (P.toolOn && P.toolOn[mode] && !toolIsOn(mode))
-          warnings.push(`Couldn’t switch on ${P.name}’s ${MODE_WORD[mode] || mode} tool, so the request was made in words.`);
+        if (toolStatus.status === "failed")
+          warnings.push(`Couldn’t switch on ${P.name}’s ${MODE_WORD[mode] || mode} tool (${toolStatus.reason}), so the request was made in words instead.`);
       }
       if (Array.isArray(files) && files.length) {
         report("progress", { jobId, status: "attaching", text: "", warning: warn() });
@@ -1122,22 +1313,49 @@ function airtProviderForHost(host) {
       }
 
       currentPrompt = "";
+      // Baseline on the conversation as it stands: replies, turns, the last
+      // user message, and the last reply's exact signature.
       const countBefore = responses().length;
       const turnsBefore = turnCount();
       const textBefore = lastResponseText();
       const elBefore = lastResponseEl();
-      // A reply is new when there are more replies than before, or the last reply on
-      // the page is a different element (long chats drop old messages from the page).
-      const isFresh = () => responseCount() > countBefore || turnCount() > turnsBefore || (!!lastResponseEl() && lastResponseEl() !== elBefore);
+      const usersBefore = userTurns();
+      const userCountBefore = usersBefore.length;
+      const lastUserBefore = usersBefore.length ? usersBefore[usersBefore.length - 1] : null;
+      const mediaSig = (list) => list.map((m) => m.kind + ":" + (m.url || m.poster || m.alt || "")).join(",");
+      const sigBefore = textBefore + "|" + mediaSig(replyMedia());
+      let sentAt = 0;
+      const userEcho = () => {
+        const users = userTurns();
+        if (!users.length) return false;
+        const last = users[users.length - 1];
+        return (users.length > userCountBefore || last !== lastUserBefore) && echoesPrompt(last, prompt);
+      };
+      // Fresh = a new reply element/count, a reply after the echoed prompt, or
+      // the same element's text/media changing after send (virtualised lists
+      // reuse elements, which used to make finished answers look stale).
+      const isFresh = () => {
+        if (responseCount() > countBefore || turnCount() > turnsBefore) return true;
+        const el = lastResponseEl();
+        if (el && el !== elBefore) return true;
+        if (userEcho() && replyParts().length) return true;
+        if (sentAt && el) {
+          const sig = lastResponseText() + "|" + mediaSig(replyMedia());
+          if (sig !== sigBefore && sig !== "|") return true;
+        }
+        return false;
+      };
 
       const input = await typePrompt(prompt);
-      await clickSend(input, files && files.length ? 60000 : 5000, () => isFresh() || isGenerating());
+      sentAt = Date.now();
+      await clickSend(input, files && files.length ? 60000 : 5000, () => isFresh() || userEcho() || isGenerating());
       currentPrompt = prompt;
-      report("progress", { jobId, status: "sent", text: "", warning: warn() });
+      report("progress", { jobId, status: "sent", text: "", warning: warn(), toolStatus: toolStatus ? toolStatus.status : undefined });
 
+      const mediaMode = mode === "image" || mode === "video" || mode === "gif";
       const started = await waitFor(
-        () => isFresh() || (lastResponseText() && lastResponseText() !== textBefore) || isGenerating(),
-        files && files.length ? 180000 : 90000,
+        () => isFresh() || userEcho() || (lastResponseText() && lastResponseText() !== textBefore) || isGenerating(),
+        files && files.length ? 180000 : mediaMode ? (mode === "image" ? 180000 : 300000) : 90000,
         500
       );
       if (!started) throw new Error("No reply appeared in time.");
@@ -1149,16 +1367,21 @@ function airtProviderForHost(host) {
       let stableTicks = 0;
       let emptyTicks = 0;
       let sawGenerating = false;
+      let mediaGraceUntil = 0;
+      let tick = 0;
+      const mediaGraceMs = mode === "image" ? 90000 : 300000;
       const deadline = Date.now() + (slowMedia ? 20 : 15) * 60 * 1000;
       let exitReason = "deadline";
       while (Date.now() < deadline) {
         await sleep(1000);
+        tick += 1;
+        if (tick % 10 === 0) { try { const b = lastTurn(); if (b) b.scrollIntoView({ block: "end" }); } catch (e) {} }
         const generating = isGenerating();
-        if (generating) sawGenerating = true;
+        if (generating) { sawGenerating = true; mediaGraceUntil = 0; }
         const fresh = isFresh();
         const t = fresh ? lastResponseText() : "";
         const media = fresh ? replyMedia() : [];
-        const sig = t + "|" + media.map((m) => m.url).join(",");
+        const sig = t + "|" + media.length + "|" + mediaSig(media);
         if (sig !== lastSig) {
           lastSig = sig;
           stableTicks = 0;
@@ -1170,7 +1393,8 @@ function airtProviderForHost(host) {
         }
         if (!t && !media.length && !generating) {
           emptyTicks += 1;
-          if (emptyTicks >= (slowMedia ? 300 : 180)) {
+          const emptyNeed = wantsMedia ? Math.max(slowMedia ? 300 : 180, mediaGraceMs / 1000) : 180;
+          if (emptyTicks >= emptyNeed) {
             exitReason = "empty";
             break;
           }
@@ -1179,17 +1403,17 @@ function airtProviderForHost(host) {
         emptyTicks = 0;
         if (generating) continue;
         stableTicks += 1;
-        // The site's own sign: the reply's buttons are showing and nothing is being written.
-        if (replyFinished(lastResponseEl()) && stableTicks >= 1 && (!wantsMedia || media.length || stableTicks >= 20)) {
-          exitReason = "finished";
-          break;
-        }
-        // Once the stop button has come and gone, a few quiet seconds mean it's finished.
-        // Without that signal (it moved, or the site never showed one), wait longer,
-        // since a model may pause while it searches or thinks.
-        const need = wantsMedia && !media.length ? (slowMedia ? 60 : 20) : wantsMedia ? 4 : sawGenerating ? 3 : 12;
-        if (stableTicks >= need) {
-          exitReason = "stable";
+        const need = wantsMedia && media.length ? 4 : sawGenerating ? 3 : 12;
+        const finished = replyFinished(lastResponseEl()) && stableTicks >= 1;
+        if (finished || stableTicks >= need) {
+          // Words done is not media done: in image/video/GIF mode, keep
+          // waiting for the media itself for a grace period after the site
+          // stops generating, instead of returning text-only.
+          if (wantsMedia && !media.length) {
+            if (!mediaGraceUntil) mediaGraceUntil = Date.now() + mediaGraceMs;
+            if (Date.now() < mediaGraceUntil) continue;
+          }
+          exitReason = finished ? "finished" : "stable";
           break;
         }
       }
@@ -1205,10 +1429,22 @@ function airtProviderForHost(host) {
       if (wantsMedia && !raw.length) warnings.push(`No ${MODE_WORD[mode] || "file"} came back yet. Open the chat on ${P.name} to check.`);
       const media = raw.length ? await packMedia(raw) : [];
       if (media.warning) warnings.push(media.warning);
-      // Files the AI made (PDF, Word, sheets, code files…), fetched the way the site saves them.
-      const parts = freshFinal ? (replyParts().length ? replyParts() : [lastTurn()].filter(Boolean)) : [];
+      // Files the AI made (PDF, Word, sheets, code files…), fetched from the
+      // whole turn container, the way the site saves them.
+      const parts = freshFinal ? (replyParts().length ? replyParts().map(turnContainer).filter(Boolean) : [lastTurn()].filter(Boolean)) : [];
       const collected = parts.length ? await collectFiles(parts) : { files: [], warning: "" };
       if (collected.warning) warnings.push(collected.warning);
+      // Media can appear while files are collected (or only after scrolling):
+      // scan again and merge anything new.
+      if (freshFinal) {
+        const known = new Set(raw.map((m) => m.url || m.poster).filter(Boolean));
+        const extra = replyMedia().filter((m) => !(m.url && known.has(m.url)) && !(m.poster && known.has(m.poster)));
+        if (extra.length) {
+          const packedExtra = await packMedia(extra);
+          if (packedExtra.warning) warnings.push(packedExtra.warning);
+          for (const item of packedExtra) if (!media.some((m) => m.url && m.url === item.url)) media.push(item);
+        }
+      }
       const fromCode = collected.files.length ? [] : codeFiles(parts, prompt);
       const seenNames = new Set(media.map((m) => m.name));
       for (const f of collected.files.concat(fromCode)) if (!seenNames.has(f.name)) media.push(f);
@@ -1347,10 +1583,10 @@ function airtProviderForHost(host) {
   // ---------- Connectors: read the list on the site's own connectors page ----------
   // Only menu and tab labels from providers.js are clicked here (Settings, Plugins,
   // Connectors). Nothing that connects, adds or removes anything is ever pressed.
-  const ON_WORDS = [/^disconnect$/i, /^connected$/i, /^manage$/i, /^configure$/i, /^enabled$/i, /^remove$/i, /^on$/i];
+  const ON_WORDS = [/^disconnect$/i, /^connected$/i, /^manage$/i, /^configure$/i, /^enabled$/i, /^remove$/i, /^added$/i, /^on$/i];
   const OFF_WORDS = [/^connect$/i, /^add$/i, /^enable$/i, /^install$/i, /^off$/i];
-  // Headings and buttons that sit next to the list but aren't connectors.
-  const GENERIC = /^(connectors?|apps?|plugins?|settings|your connectors|connected apps|browse( connectors| apps)?|add( a)? custom connector|custom connectors?|directory|\+)$/i;
+  const GENERIC = /^(connectors?|apps?|plugins?|settings|your connectors|connected apps|connected|discover|available|browse( connectors| apps)?|add( a)? custom connector|custom connectors?|directory|customize|general|account|profile|\+)$/i;
+  const BADGE_WORDS = /\b(connected|added|beta|new|popular|featured|official|enabled)\b/gi;
   function labelOf(el) {
     return ((el.innerText || el.getAttribute("aria-label") || "") + "").trim();
   }
@@ -1369,63 +1605,193 @@ function airtProviderForHost(host) {
   function isStateWord(t) {
     return ON_WORDS.some((r) => r.test(t)) || OFF_WORDS.some((r) => r.test(t));
   }
-  function scrapeConnectors(root) {
-    const found = new Map();
+  const normName = (n) => (n || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  function cleanName(raw) {
+    let name = (raw || "").split("\n")[0].trim();
+    name = name.replace(/^(disconnect|connect|manage|configure|remove|add|enable|disable)\s+/i, "");
+    name = name.replace(/^more options for\s+/i, "");
+    name = name.replace(BADGE_WORDS, "").replace(/\s{2,}/g, " ").trim().replace(/[·•|:-]+$/, "").trim();
+    if (!name || name.length < 2 || name.length > 60 || GENERIC.test(name) || isStateWord(name)) return "";
+    return name;
+  }
+  const STATE_RANK = { on: 3, listed: 2, off: 1 };
+  function mergeInto(map, name, state) {
+    const clean = cleanName(name);
+    if (!clean || !state) return;
+    const key = normName(clean);
+    const prev = map.get(key);
+    if (!prev || STATE_RANK[state] > STATE_RANK[prev.state]) map.set(key, { name: clean, state });
+  }
+  // Which section (Connected vs Discover…) an element sits under, by the
+  // nearest heading before it in the page.
+  function sectionState(el, cfg) {
+    const headings = Array.from(document.querySelectorAll("h1, h2, h3, h4, [role='heading']")).filter(visible);
+    let best = null;
+    for (const h of headings) {
+      if (h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) best = h;
+    }
+    if (!best) return null;
+    const text = labelOf(best).toLowerCase();
+    if ((cfg.connectedSection || []).some((pat) => new RegExp(pat, "i").test(text))) return "on";
+    if ((cfg.availableSection || []).some((pat) => new RegExp(pat, "i").test(text))) return "off";
+    return null;
+  }
+  function nameNear(control, root) {
+    const aria = control.getAttribute("aria-label") || "";
+    const fromAria = cleanName(aria);
+    if (fromAria && /^(disconnect|connect|more options for|manage|remove)\s+/i.test(aria)) return fromAria;
+    let row = control.parentElement;
+    for (let i = 0; i < 6 && row && row !== root; i++, row = row.parentElement) {
+      const heading = row.querySelector("h1, h2, h3, h4, [role='heading'], strong");
+      if (heading) { const n = cleanName(labelOf(heading)); if (n) return n; }
+      const img = row.querySelector("img[alt]");
+      if (img) { const n = cleanName(img.alt); if (n) return n; }
+      const lines = (row.innerText || "").split("\n").map((t) => t.trim()).filter((t) => t && !isStateWord(t));
+      if (lines.length) { const n = cleanName(lines[0]); if (n) return n; }
+    }
+    return "";
+  }
+  function scrapeConnectors(root, cfg, map) {
     const controls = Array.from(root.querySelectorAll("button, a, [role='switch'], input[type='checkbox'], [role='button']")).filter(visible);
     for (const c of controls) {
       const label = labelOf(c);
+      const aria = c.getAttribute("aria-label") || "";
       let state = null;
-      if (c.matches("[role='switch'], input[type='checkbox']")) state = c.getAttribute("aria-checked") === "true" || c.checked ? "on" : "off";
+      let name = "";
+      const disc = aria.match(/^disconnect\s+(.+)$/i);
+      const more = aria.match(/^more options for\s+(.+)$/i);
+      const conn = aria.match(/^(?:connect|add|enable)\s+(.+)$/i);
+      if (disc) { state = "on"; name = disc[1]; }
+      else if (more) { state = providerId === "gemini" ? "on" : "listed"; name = more[1]; }
+      else if (conn) { state = "off"; name = conn[1]; }
+      else if (c.matches("[role='switch'], input[type='checkbox']")) state = c.getAttribute("aria-checked") === "true" || c.checked ? "on" : "off";
       else if (ON_WORDS.some((r) => r.test(label))) state = "on";
       else if (OFF_WORDS.some((r) => r.test(label))) state = "off";
       if (!state) continue;
-      // The connector's name is the first other line of text in the row around the control.
-      let row = c.parentElement;
-      let name = "";
-      for (let i = 0; i < 6 && row && row !== root; i++, row = row.parentElement) {
-        const lines = (row.innerText || "").split("\n").map((t) => t.trim()).filter((t) => t && t !== label && !isStateWord(t));
-        if (lines.length) {
-          name = lines[0];
-          break;
-        }
-      }
-      if (!name || name.length > 60 || GENERIC.test(name)) continue;
-      if (!found.has(name) || state === "on") found.set(name, state);
+      if (!name) name = nameNear(c, root);
+      mergeInto(map, name, state);
     }
-    return Array.from(found, ([name, state]) => ({ name, state })).slice(0, 80);
   }
-  // Some pages list connectors only as links (for example claude.ai's "your connectors").
-  function linkedConnectors(root) {
-    const found = new Map();
+  function linkedConnectors(root, cfg, map) {
     for (const a of Array.from(root.querySelectorAll("a[href]")).filter(visible)) {
       const href = a.getAttribute("href") || "";
       if (!/connector|\/apps?\/|plugin/i.test(href)) continue;
-      const name = (labelOf(a).split("\n")[0] || "").trim();
-      if (!name || name.length > 60 || /^(connectors?|apps?|plugins?|browse|directory|add|\+)$/i.test(name)) continue;
-      found.set(name, "listed");
+      const heading = a.querySelector("h1, h2, h3, h4, [role='heading'], strong");
+      const img = a.querySelector("img[alt]");
+      const name = cleanName(heading ? labelOf(heading) : img ? img.alt : labelOf(a));
+      if (name) mergeInto(map, name, sectionState(a, cfg) || cfg.listedMeans || "listed");
     }
-    return Array.from(found, ([name, state]) => ({ name, state })).slice(0, 80);
+  }
+  // Cards: a heading (the app's name) with a logo and/or a state badge/button.
+  function cardConnectors(root, cfg, map) {
+    const headings = Array.from(root.querySelectorAll("h2, h3, h4, [role='heading']")).filter(visible);
+    for (const h of headings) {
+      const name = cleanName(labelOf(h));
+      if (!name) continue;
+      let card = h.parentElement;
+      for (let i = 0; i < 5 && card && card !== root; i++, card = card.parentElement) {
+        const inner = card.querySelectorAll("h2, h3, h4, [role='heading']").length;
+        if (inner > 1) break;
+        const text = card.innerText || "";
+        const hasImg = !!card.querySelector("img");
+        const hasControl = !!card.querySelector("button, a, [role='switch']");
+        const badge = /\b(connected|added)\b/i.test(text);
+        if (!hasImg && !hasControl && !badge) continue;
+        let state = badge ? "on" : sectionState(card, cfg);
+        if (!state) {
+          const labels = Array.from(card.querySelectorAll("button, a, [role='button']")).map(labelOf);
+          if (labels.some((t) => ON_WORDS.some((r) => r.test(t)))) state = "on";
+          else if (labels.some((t) => OFF_WORDS.some((r) => r.test(t)))) state = "off";
+        }
+        mergeInto(map, name, state || cfg.listedMeans || "listed");
+        break;
+      }
+    }
+    // Logo-only cards: img alt is the name.
+    for (const img of Array.from(root.querySelectorAll("img[alt]")).filter(visible)) {
+      const name = cleanName(img.alt);
+      if (!name) continue;
+      let card = img.parentElement;
+      for (let i = 0; i < 4 && card && card !== root; i++, card = card.parentElement) {
+        if (/\b(connected|added)\b/i.test(card.innerText || "")) { mergeInto(map, name, "on"); break; }
+        if (card.querySelector("button, a")) { mergeInto(map, name, sectionState(card, cfg) || cfg.listedMeans || "listed"); break; }
+      }
+    }
+  }
+  function headingScope(pattern) {
+    if (!pattern) return null;
+    const re = new RegExp(pattern, "i");
+    const h = Array.from(document.querySelectorAll("h1, h2, h3, [role='heading']")).filter(visible).find((el) => re.test(labelOf(el).trim()));
+    if (!h) return null;
+    let node = h.closest("[role='dialog']") || h.parentElement;
+    for (let i = 0; i < 6 && node && node !== document.body; i++, node = node.parentElement) {
+      if (node.querySelectorAll("button, a").length >= 3) return node;
+    }
+    return h.parentElement;
   }
   async function readConnectors() {
     const cfg = P.connectors || {};
+    if (cfg.notReadable) {
+      return { items: [], notReadable: true, signedIn: !signedOut(), scopeFound: false, finalUrl: location.href,
+        note: P.name + " doesn’t list connectors on its website, so Roundtable can’t read them here. Check connectors in the " + P.name + " app." };
+    }
     await sleep(1200);
-    for (const step of cfg.steps || []) {
-      if (await waitFor(() => clickByText(step) || null, 4000, 400)) await sleep(1200);
+    if (providerId === "chatgpt") {
+      // Hash route first: only trust it if a Plugins/Apps dialog actually shows.
+      if (!headingScope(cfg.dialogHeading)) {
+        for (const step of cfg.steps || []) {
+          if (await waitFor(() => clickByText(step) || null, 4000, 400)) await sleep(1200);
+          if (headingScope(cfg.dialogHeading)) break;
+        }
+      }
+    } else {
+      for (const step of cfg.steps || []) {
+        if (await waitFor(() => clickByText(step) || null, 3000, 400)) await sleep(1200);
+      }
     }
-    const scope = () => first(cfg.scope || ["body"]);
-    let items = await waitFor(() => {
-      const el = scope();
-      if (!el) return null;
-      const l = scrapeConnectors(el);
-      return l.length ? l : null;
-    }, 9000, 500);
-    if (!items) {
-      const el = scope();
-      items = el ? linkedConnectors(el) : [];
+    const out = signedOut();
+    const scopeEl = () =>
+      headingScope(cfg.dialogHeading) || headingScope(cfg.panelHeading) || first(cfg.scope || ["main"]) || document.querySelector("main");
+    if (out) {
+      return { items: [], signedIn: false, scopeFound: !!scopeEl(), finalUrl: location.href,
+        note: "You’re signed out of " + P.name + " in this browser, so its connectors can’t be read. Sign in on " + P.host + ", then check again." };
     }
+    const map = new Map();
+    let lastCount = -1;
+    let stablePolls = 0;
+    const deadline = Date.now() + 15000;
+    let scopeFound = false;
+    while (Date.now() < deadline) {
+      const root = scopeEl();
+      scopeFound = !!root;
+      if (root) {
+        scrapeConnectors(root, cfg, map);
+        linkedConnectors(root, cfg, map);
+        cardConnectors(root, cfg, map);
+        // Scroll stepwise so lazy lists load more cards.
+        let scroller = root;
+        for (let i = 0; i < 5 && scroller; i++, scroller = scroller.parentElement) {
+          if (scroller.scrollHeight > scroller.clientHeight + 40) { scroller.scrollTop += Math.max(300, scroller.clientHeight * 0.8); break; }
+        }
+        window.scrollBy(0, Math.max(300, window.innerHeight * 0.8));
+      }
+      if (map.size === lastCount && map.size > 0) {
+        stablePolls += 1;
+        if (stablePolls >= 3) break;
+      } else {
+        stablePolls = 0;
+        lastCount = map.size;
+      }
+      if (map.size >= 200) break;
+      await sleep(600);
+    }
+    const items = Array.from(map.values()).slice(0, 200);
     return {
-      items: items || [],
-      note: items && items.length ? "" : `Couldn’t find a list of connectors on ${P.name}. Check that you’re signed in, or open the page with “Manage”.`,
+      items,
+      signedIn: true,
+      scopeFound,
+      finalUrl: location.href,
+      note: items.length ? "" : "Couldn’t find a list of connectors on " + P.name + ". Open the page with “Manage” to check them there.",
     };
   }
 

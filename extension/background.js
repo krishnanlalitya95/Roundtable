@@ -1,12 +1,47 @@
 importScripts("providers.js");
 
-// jobId -> port of the Roundtable page that started it
+// jobId -> { port, left:Set<provider>, targets:{provider:{tabId,started,chatUrl}} }
+// Port may be null (page closed/reconnected, worker restarted): the job is
+// kept until a terminal done/error so the answer can still be routed home.
 const jobs = new Map();
+const pages = new Map(); // port -> { origin, tabId, url, since }
+
+function persistJobs() {
+  const out = {};
+  for (const [id, job] of jobs) {
+    if (!job.left.size) continue;
+    out[id] = { left: Array.from(job.left), targets: job.targets || {}, at: Date.now() };
+  }
+  chrome.storage.session.set({ rtJobs: out }).catch(() => {});
+}
+async function restoreJobs() {
+  try {
+    const { rtJobs } = await chrome.storage.session.get("rtJobs");
+    if (!rtJobs || typeof rtJobs !== "object") return;
+    for (const [id, saved] of Object.entries(rtJobs)) {
+      if (!saved || !Array.isArray(saved.left) || !saved.left.length) continue;
+      if (Date.now() - (saved.at || 0) > 30 * 60 * 1000) continue;
+      if (!jobs.has(id)) jobs.set(id, { port: null, left: new Set(saved.left), targets: saved.targets || {} });
+    }
+    persistJobs();
+  } catch (e) {}
+}
+function broadcast(msg) {
+  for (const port of pages.keys()) send(port, msg);
+}
+// Deliver to the page that asked; if that port is gone (or the job is unknown
+// after a worker restart), tell every open Roundtable page — the page dedupes
+// by jobId, so the right one picks it up and the rest ignore it.
+function deliver(msg) {
+  const job = msg.jobId ? jobs.get(msg.jobId) : null;
+  if (job && job.port) send(job.port, msg);
+  else broadcast(msg);
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Your published Roundtable. Change it in the extension's settings if the address changes.
-const DEFAULT_ORIGINS = ["https://impartial-frictionless-502157.framer.app", "https://theroundtable.framer.ai", "https://www.theroundtable.space", "https://theroundtable.space"];
+const DEFAULT_ORIGINS = ["https://www.theroundtable.space", "https://theroundtable.space"];
 
 async function allowedOrigins() {
   const { allowedOrigins = DEFAULT_ORIGINS } = await chrome.storage.sync.get("allowedOrigins");
@@ -16,10 +51,9 @@ async function allowedOrigins() {
 
 async function isAllowed(origin) {
   const list = await allowedOrigins();
-  // Framer editor previews are NOT always allowed: any Framer page could then
-  // drive your signed-in AI accounts. A preview origin goes through the same
-  // blocked -> "Allow and reload" flow as any other address, once.
-  // Your published Roundtable addresses are always allowed, even if the saved list leaves them out.
+  // Only your published Roundtable addresses are always allowed, even if the
+  // saved list leaves them out. Any other page must be allowed once, by you,
+  // or it could drive your signed-in AI accounts.
   if (DEFAULT_ORIGINS.includes(origin)) return true;
   // Any other address has to be added in the extension's settings first.
   return list.includes(origin);
@@ -59,7 +93,7 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
   const awake = found.filter((t) => !t.discarded && t.status !== "unloaded");
   let tab = resume ? awake.find((t) => stripUrl(t.url) === stripUrl(resume)) : null;
   let chosenPing = null;
-  if (!tab && awake.length > 1) {
+  if (!tab && awake.length >= 1) {
     const pings = await Promise.all(awake.map((t) => quickPing(t.id)));
     const rank = (r) => (r && r.ok && r.signedIn && r.hasInput ? 3 : r && r.ok && r.signedIn ? 2 : r && r.ok ? 1 : 0);
     let best = -1;
@@ -105,7 +139,22 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
     if (!now || stripUrl(now.url) === stripUrl(target)) break;
     await sleep(250);
   }
-  await sleep(2000); // let the app finish loading
+  // Wait until the composer is there and the address has settled, so the
+  // baseline (what replies already exist) is taken on the right conversation.
+  let stableHref = "";
+  let stableChecks = 0;
+  for (let i = 0; i < 32; i++) {
+    const ping = await quickPing(tab.id);
+    const href = (ping && ping.href) || "";
+    if (ping && ping.ok && ping.hasInput && href && href === stableHref) {
+      stableChecks += 1;
+      if (stableChecks >= 2) break;
+    } else {
+      stableHref = href;
+      stableChecks = 0;
+    }
+    await sleep(250);
+  }
   return tab.id;
 }
 
@@ -226,7 +275,7 @@ function queueRun(port, jobId, prompt, target, files, dropped) {
   }
   const prev = providerQueues.get(provider) || Promise.resolve();
   // While waiting its turn, keep the card's watchdog fed: it is queued, not lost.
-  const beat = setInterval(() => send(port, { type: "progress", jobId, provider, beat: true }), 20000);
+  const beat = setInterval(() => send(port, { type: "progress", jobId, provider, beat: true, chatUrl: target.chatUrl || "" }), 20000);
   const next = prev
     .then(() => {
       clearInterval(beat);
@@ -241,6 +290,23 @@ function finishJobTarget(jobId, provider) {
   if (!job) return;
   job.left.delete(provider);
   if (!job.left.size) jobs.delete(jobId);
+  persistJobs();
+}
+function noteJobTarget(jobId, provider, patch) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+  job.targets = job.targets || {};
+  job.targets[provider] = { ...(job.targets[provider] || {}), ...patch };
+  persistJobs();
+}
+// Tab closed or reloaded mid-run: the content script is gone, so report now
+// instead of leaving the card waiting for an answer that can't arrive.
+function failJobTarget(jobId, provider, error) {
+  const job = jobs.get(jobId);
+  if (!job || !job.left.has(provider)) return;
+  deliver({ type: "error", jobId, provider, error, chatUrl: (job.targets && job.targets[provider] && job.targets[provider].chatUrl) || "" });
+  releaseJobWaiter(jobId, provider);
+  finishJobTarget(jobId, provider);
 }
 
 async function runTarget(port, jobId, prompt, target, files, dropped) {
@@ -250,6 +316,13 @@ async function runTarget(port, jobId, prompt, target, files, dropped) {
     return;
   }
   const mode = MODES.includes(target.mode) ? target.mode : "chat";
+  const cap = (AIRT_PROVIDERS[provider].capabilities || {})[mode];
+  if (cap === "no") {
+    const word = { image: "images", video: "video", gif: "GIFs", build: "Canvas/build" }[mode] || mode;
+    send(port, { type: "error", jobId, provider, error: AIRT_PROVIDERS[provider].name + " can’t make " + word + ", so nothing was sent there. Pick an AI that can, or switch mode." });
+    finishJobTarget(jobId, provider);
+    return;
+  }
   try {
     send(port, {
       type: "progress",
@@ -258,12 +331,15 @@ async function runTarget(port, jobId, prompt, target, files, dropped) {
       status: "opening",
       text: "",
       warning: dropped ? dropped + " file" + (dropped > 1 ? "s were" : " was") + " too large to send and left out." : undefined,
+      chatUrl: target.chatUrl || "",
     });
     // A new chat for files and generation modes, so tool and attachment state starts clean.
     const tabId = await ensureTab(provider, { ...target, newChat: target.newChat || mode !== "chat" || files.length > 0 });
     keepTab(tabId);
+    noteJobTarget(jobId, provider, { tabId, chatUrl: target.chatUrl || "" });
     await ensureContentScript(tabId);
     await chrome.tabs.sendMessage(tabId, { type: "run", jobId, prompt, model: target.model || "Auto", mode, files });
+    noteJobTarget(jobId, provider, { tabId, started: true, startedAt: Date.now() });
     // The answer itself arrives later via onMessage; the queue slot is held
     // until then by queueRun's caller chain below.
     await waitJobDone(jobId, provider);
@@ -345,6 +421,10 @@ async function answerConnectors(port, msg) {
     const p = AIRT_PROVIDERS[msg.provider];
     if (!p) throw new Error("Unknown AI.");
     const cfg = p.connectors || {};
+    if (cfg.notReadable) {
+      reply({ ok: true, data: { items: [], notReadable: true, signedIn: null, scopeFound: false, finalUrl: p.home, manage: cfg.manage || p.home, note: p.name + " doesn’t list connectors on its website, so Roundtable can’t read them here. Check connectors in the " + p.name + " app." } });
+      return;
+    }
     const data = await pageJob(msg.provider, cfg.url || p.home, { type: "connectors" }, "connectors");
     reply({ ok: true, data: { ...data, manage: cfg.manage || p.home } });
   } catch (e) {
@@ -377,7 +457,16 @@ function mediaHostAllowed(url) {
 
 async function fetchMedia(url) {
   if (!mediaHostAllowed(url)) return { error: "Not an allowed address." };
-  const res = await fetch(url, { credentials: "include" });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 30000);
+  let res;
+  try {
+    res = await fetch(url, { credentials: "include", signal: ctl.signal });
+  } catch (e) {
+    return { error: "Timed out copying the file." };
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) return { error: "HTTP " + res.status };
   const declared = Number(res.headers.get("content-length") || 0);
   if (declared > 40 * 1024 * 1024) return { error: "Too large." };
@@ -405,7 +494,8 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       holdAiTabs();
     } else if (msg.type === "run" && msg.jobId && typeof msg.prompt === "string") {
       const targets = Array.isArray(msg.targets) ? msg.targets : [];
-      jobs.set(msg.jobId, { port, left: new Set(targets.map((t) => t && t.provider).filter(Boolean)) });
+      jobs.set(msg.jobId, { port, left: new Set(targets.map((t) => t && t.provider).filter(Boolean)), targets: {} });
+      persistJobs();
       const { files, dropped } = cleanFiles(msg.files);
       for (const target of targets) queueRun(port, msg.jobId, msg.prompt, target, files, dropped);
     } else if (msg.type === "listConnectors" && msg.reqId) {
@@ -425,7 +515,9 @@ chrome.runtime.onConnectExternal.addListener((port) => {
     }
   });
   port.onDisconnect.addListener(() => {
-    for (const [id, job] of jobs) if (job.port === port) jobs.delete(id);
+    // Keep the jobs: the answer may still arrive and must be routed to the
+    // reconnected page (broadcast) instead of being dropped with this port.
+    for (const job of jobs.values()) if (job.port === port) job.port = null;
     pages.delete(port);
     updateBadge();
   });
@@ -470,22 +562,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     fetchMedia(msg.url).then(sendResponse, (e) => sendResponse({ error: e.message || String(e) }));
     return true;
   }
-  const job = jobs.get(msg.jobId);
-  const port = job && job.port;
-  if (port) send(port, msg);
+  if (!msg.jobId) return;
+  // Terminal messages with no matching job (worker restarted, page reconnected)
+  // go to every open Roundtable page; the page dedupes by jobId.
+  deliver(msg);
   if (msg.type === "done" || msg.type === "error") {
     releaseJobWaiter(msg.jobId, msg.provider);
     finishJobTarget(msg.jobId, msg.provider);
+  } else if (msg.chatUrl && msg.provider) {
+    noteJobTarget(msg.jobId, msg.provider, { chatUrl: msg.chatUrl });
   }
-  // If Chrome restarted this worker mid-answer, the job list is gone: tell every
-  // open Roundtable page, and the one that asked will pick it up.
-  else if (msg.jobId) for (const p of pages.keys()) send(p, msg);
 });
 
 // ---------- Status for the popup and the toolbar badge ----------
 
-// Roundtable pages connected right now: port -> { origin, tabId, url, since }
-const pages = new Map();
 let keepAlive = null;
 
 const BRAND = { on: "#6E55F5", off: "#3A3558", blocked: "#FFB547", text: "#FFFFFF", textOff: "#F4F2FF", textBlocked: "#0C0B14" };
@@ -494,12 +584,14 @@ async function updateBadge() {
   const { lastBlocked } = await chrome.storage.session.get("lastBlocked").catch(() => ({}));
   const connected = pages.size > 0;
   let text = "", color = BRAND.off, textColor = BRAND.textOff, title = "Roundtable: not connected";
-  if (connected) {
+  // Amber needs-you outranks ON: a blocked page needs a decision even while
+  // another Roundtable page is happily connected.
+  if (lastBlocked) {
+    text = "!"; color = BRAND.blocked; textColor = BRAND.textBlocked;
+    title = connected ? "Connected — another page was blocked" : "Roundtable: your page was blocked. Click to allow it.";
+  } else if (connected) {
     text = "ON"; color = BRAND.on; textColor = BRAND.text;
     title = "Roundtable: connected";
-  } else if (lastBlocked) {
-    text = "!"; color = BRAND.blocked; textColor = BRAND.textBlocked;
-    title = "Roundtable: your page was blocked. Click to allow it.";
   }
   try {
     // The toolbar mark is in colour while a Roundtable page is connected, grey when not.
@@ -650,6 +742,11 @@ async function handlePopup(msg) {
     await updateBadge();
     return { ok: true };
   }
+  if (msg.type === "dismissBlocked") {
+    await chrome.storage.session.remove("lastBlocked").catch(() => {});
+    await updateBadge();
+    return { ok: true };
+  }
   if (msg.type === "saveOrigins" && Array.isArray(msg.origins)) {
     const list = msg.origins.map(originOf).filter((o) => /^https:\/\//.test(o));
     await chrome.storage.sync.set({ allowedOrigins: list });
@@ -699,5 +796,25 @@ chrome.runtime.onStartup.addListener(() => {
   setBrandIcon();
   updateBadge();
 });
+chrome.tabs.onRemoved.addListener((tabId) => {
+  for (const [jobId, job] of Array.from(jobs)) {
+    for (const provider of Array.from(job.left)) {
+      const t = job.targets && job.targets[provider];
+      if (t && t.tabId === tabId) failJobTarget(jobId, provider, "The " + AIRT_PROVIDERS[provider].name + " tab was closed while it was answering, so Roundtable couldn’t fetch the reply. Reopen the chat there to see it.");
+    }
+  }
+});
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status !== "loading") return;
+  for (const [jobId, job] of Array.from(jobs)) {
+    for (const provider of Array.from(job.left)) {
+      const t = job.targets && job.targets[provider];
+      // Grace period: the navigation we asked for happens before "started".
+      if (t && t.tabId === tabId && t.started && Date.now() - (t.startedAt || 0) > 2000)
+        failJobTarget(jobId, provider, "The " + AIRT_PROVIDERS[provider].name + " tab reloaded while it was answering, so Roundtable couldn’t fetch the reply. Open the chat there to see it.");
+    }
+  }
+});
+restoreJobs();
 setBrandIcon();
 updateBadge();

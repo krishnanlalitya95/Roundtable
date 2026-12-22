@@ -1,4 +1,4 @@
-Roundtable Bridge 0.11.0 (desktop Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.12.0 (desktop Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -18,6 +18,19 @@ Toolbar icon
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
 
+New in 0.12.0
+  Fetched back Answers that finished on the AI site but never arrived in
+               Roundtable are now picked up: replies are matched to the message
+               you sent, a restarted extension still routes the answer home,
+               and a closed/reloaded AI tab reports straight away.
+  Pictures     Image and video modes wait for the picture/video itself (not
+               just the words), look inside the whole reply turn, and bring
+               back posters, canvases and download-button media as fallbacks.
+               Modes an AI can't do say so instead of sending words silently.
+  Connectors   Connector lists (Figma and the rest) are read from cards,
+               headings and badges as well as buttons, scrolled through, and
+               merged, so connected apps show as connected.
+
 New in 0.11.0
   Queue        Sending to the same AI twice no longer kills the first answer: the
                second message waits its turn. The signed-in tab with a chat box is
@@ -28,9 +41,8 @@ New in 0.11.0
   Files        Attachments attach once, never send mid-upload, and oversize or
                uncollectable files are reported instead of silently dropped.
                The download catcher always switches itself off again.
-  Security     Framer editor previews are no longer always allowed (any Framer page
-               could have driven your AI accounts). Your preview will be blocked
-               once: click the icon and press "Allow and reload".
+  Security     Only theroundtable.space is always allowed to drive your AI
+               accounts. Any other address must be allowed once from the popup.
   Also         Canvas mode no longer toggles Canvas off when it was already on;
                Muse past chats read again; popup Check closes tabs it opened.
 
@@ -122,11 +134,10 @@ What each site does from Roundtable
   ChatGPT  files, chat, build (Canvas), images, GIF via code. No native video.
   Gemini   files (pasted in), chat, build (Canvas), images, video (needs a Google AI plan).
            Gemini's own GIFs only work in some countries, so it's left out of GIF.
-  Muse     files, chat, images and video as best guesses; untested on the live site.
+  Muse     files, chat, images and video asked for in words (it has no tool button).
 
-Always allowed: https://theroundtable.space, https://www.theroundtable.space,
-https://theroundtable.framer.ai and https://impartial-frictionless-502157.framer.app.
-Framer editor previews must be allowed once from the popup.
+Always allowed: https://theroundtable.space and https://www.theroundtable.space.
+Any other address must be allowed once from the popup.
 Add other addresses under Settings in the popup.
 
 If one AI stops sending, attaching, switching tools, listing chats or reading connectors

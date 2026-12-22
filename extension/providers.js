@@ -39,14 +39,17 @@ const AIRT_PROVIDERS = {
       "button[aria-label*='Add photos' i]",
       "button[aria-label*='tools' i]"
     ],
-    tools: { image: ["Create image"], build: ["Canvas"] },
+    tools: { image: ["Create image", "Generate image", "Create images", "Images", "Image"], build: ["Canvas"] },
+    capabilities: { chat: "yes", build: "yes", image: "yes", video: "no", gif: "code" },
+    userTurns: ["[data-message-author-role='user']", "article[data-testid^='conversation-turn'] [data-message-author-role='user']"],
+    mediaPending: ["[aria-busy='true']", "[data-testid*='image' i][class*='loading' i]", "[class*='skeleton' i]"],
     // Once a tool is on, the composer shows it as a chip with a remove button.
     toolOn: { image: ["button[aria-label='Remove Create image']", "button[aria-label^='Remove'][aria-label*='image' i]"], build: ["button[aria-label^='Remove Canvas']"] },
     // Tool chips that change what kind of answer comes back, and the Roundtable mode each one
     // belongs to. Before every send, any that don't match the mode are switched off.
     // Files ChatGPT made show as cards with a Download button (checked Dec 21: PDF, CSV,
     // Word, Excel, PowerPoint and HTML). Pressing it hands Roundtable the file.
-    fileSteps: [{ each: "button[aria-label='Download file']" }],
+    fileSteps: [{ each: "button[aria-label='Download file'], button[aria-label='Download image'], button[aria-label^='Download image' i], a[download][href*='oaiusercontent']" }],
     toolChips: [
       { sel: "button[aria-label='Remove Create image']", modes: ["image"] },
       { sel: "button[aria-label^='Remove Canvas']", modes: ["build"] },
@@ -58,7 +61,11 @@ const AIRT_PROVIDERS = {
       url: "https://chatgpt.com/#settings/Plugins",
       manage: "https://chatgpt.com/#settings/Plugins",
       steps: [["Settings"], ["Plugins", "Apps", "Connectors", "Apps & Connectors"]],
-      scope: ["[role='dialog']"]
+      scope: ["[role='dialog']", "main"],
+      dialogHeading: "^(plugins|apps|connectors|apps & connectors)$",
+      connectedSection: ["your (apps|plugins|connectors)", "^connected", "installed"],
+      availableSection: ["discover", "available", "browse", "all (apps|plugins|connectors)"],
+      listedMeans: "listed"
     },
     history: {
       listUrl: "https://chatgpt.com/",
@@ -94,12 +101,18 @@ const AIRT_PROVIDERS = {
     // Claude makes artifacts on its own when asked to build, so no tool switch is needed.
     toolsButton: [],
     tools: {},
+    capabilities: { chat: "yes", build: "yes", image: "no", video: "no", gif: "code" },
+    userTurns: ["[data-testid='user-message']"],
+    mediaPending: ["[aria-busy='true']", "[class*='skeleton' i]"],
     // Connectors: claude.ai/customize/connectors/yours lists the ones you've added.
     connectors: {
       url: "https://claude.ai/customize/connectors/yours",
       manage: "https://claude.ai/customize/connectors",
       steps: [],
-      scope: ["main"]
+      scope: ["main"],
+      connectedSection: ["your connectors", "^connected", "added by you"],
+      availableSection: ["discover", "available", "browse", "directory"],
+      listedMeans: "on"
     },
     history: {
       listUrl: "https://claude.ai/recents",
@@ -137,7 +150,10 @@ const AIRT_PROVIDERS = {
     uploading: ["uploader-file-preview [role='progressbar']", "mat-progress-spinner", "[aria-label*='Uploading' i]"],
     // Dec 21: "Upload & tools" opens a menu with Create image, Create video and more.
     toolsButton: ["button[aria-label='Upload & tools']", "toolbox-drawer button", "button[aria-label*='Tools' i]", "button[data-test-id*='toolbox' i]"],
-    tools: { image: ["Create image"], video: ["Create video"], gif: ["Create video"], build: ["Canvas"] },
+    tools: { image: ["Create image", "Generate image", "Create images", "Images", "Image"], video: ["Create video", "Generate video", "Create videos", "Videos", "Video"], gif: ["Create video", "Generate video", "Videos"], build: ["Canvas"] },
+    capabilities: { chat: "yes", build: "yes", image: "yes", video: "plan", gif: "video" },
+    userTurns: ["user-query"],
+    mediaPending: ["[aria-busy='true']", "mat-progress-spinner", "[class*='skeleton' i]", "[class*='generating' i]", "[data-test-id*='generating' i]"],
     toolOn: { image: ["button[aria-label='Deselect Images']"], video: ["button[aria-label='Deselect Videos']"], gif: ["button[aria-label='Deselect Videos']"], build: ["button[aria-label='Deselect Canvas']"] },
     toolChips: [
       { sel: "button[aria-label='Deselect Images']", modes: ["image"] },
@@ -146,14 +162,19 @@ const AIRT_PROVIDERS = {
       // Any other tool Gemini shows as a chip (Deep Research, Music and the like).
       { sel: "button[aria-label^='Deselect']", modes: [] }
     ],
+    fileSteps: [{ each: "button[aria-label^='Download' i], a[download][href*='googleusercontent'], button[data-test-id*='download' i]" }],
     // "Create video" also lives in the sidebar.
     sideTools: { video: ["Create video"], gif: ["Create video"] },
     // Connected Apps: Customize > Connectors in the sidebar; gemini.google.com/apps lists them all.
     connectors: {
       url: "https://gemini.google.com/apps",
       manage: "https://gemini.google.com/apps",
-      steps: [["Connectors"]],
-      scope: ["main", "body"]
+      steps: [["Customize"], ["Connectors"]],
+      scope: ["main"],
+      panelHeading: "^(connectors|connected apps|apps)$",
+      connectedSection: ["your connectors", "^connected", "connected apps"],
+      availableSection: ["discover", "available", "browse", "all connectors"],
+      listedMeans: "listed"
     },
     history: {
       listUrl: "https://gemini.google.com/app",
@@ -199,13 +220,18 @@ const AIRT_PROVIDERS = {
     // Roundtable does for these modes. ("Attach file", the "+", opens a file picker.)
     toolsButton: [],
     tools: {},
+    capabilities: { chat: "yes", build: "words", image: "words", video: "words", gif: "words" },
+    userTurns: ["[data-message-role='user']"],
+    mediaPending: ["[aria-busy='true']", "[class*='skeleton' i]", "[data-testid*='generating' i]"],
     // Meta documents Muse's connectors (Settings > Connectors) only in its phone app.
     // This tries the same labels on the website, which may not have them.
     connectors: {
       url: "https://muse.ai/",
       manage: "https://muse.ai/",
-      steps: [["Settings"], ["Connectors"]],
-      scope: ["[role='dialog']", "main", "body"]
+      steps: [],
+      scope: [],
+      notReadable: true,
+      listedMeans: "listed"
     },
     history: {
       listUrl: "https://muse.ai/",
@@ -225,7 +251,7 @@ const AIRT_MENU_ITEMS = ["[role='menuitemradio']", "[role='menuitemcheckbox']", 
 
 // Where generated pictures and files may be stored, so the extension can copy
 // them into Roundtable.
-const AIRT_MEDIA_HOSTS = [/\.googleusercontent\.com$/, /\.oaiusercontent\.com$/, /^chatgpt\.com$/, /\.chatgpt\.com$/, /\.fbcdn\.net$/, /^muse\.ai$/, /\.muse\.ai$/, /^claude\.ai$/, /\.claude\.ai$/];
+const AIRT_MEDIA_HOSTS = [/\.googleusercontent\.com$/, /\.googlevideo\.com$/, /^storage\.googleapis\.com$/, /\.oaiusercontent\.com$/, /^chatgpt\.com$/, /\.chatgpt\.com$/, /\.fbcdn\.net$/, /^muse\.ai$/, /\.muse\.ai$/, /^meta\.ai$/, /\.meta\.ai$/, /^claude\.ai$/, /\.claude\.ai$/, /\.anthropic\.com$/];
 
 function airtProviderForHost(host) {
   for (const [id, p] of Object.entries(AIRT_PROVIDERS)) {
