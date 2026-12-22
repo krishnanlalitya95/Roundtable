@@ -1,4 +1,4 @@
-// Built by make-inject.sh from providers.js and content.js. Don't edit by hand.
+// Built by make-inject.sh from providers.js, stream.js and content.js. Don't edit by hand.
 (() => {
 // Page selectors for each AI site.
 // These sites change their markup often. If sending, attaching files, picking a
@@ -262,6 +262,256 @@ function airtProviderForHost(host) {
   return null;
 }
 
+// Stream parsers for the AI sites' own answer streams, tapped in the page by
+// the background worker's fetch/XHR tee (see installStreamTeeInPage in
+// background.js) and handed here chunk by chunk from content.js.
+//
+// Each parser is stateful per run: feed(chunkText) -> { text } with the
+// cumulative best-effort answer text so far, or null when nothing readable
+// has arrived yet. flush() parses whatever is left buffered at stream end.
+// Parsing is best-effort by design: the DOM reply stays the fallback, and a
+// parser that finds nothing simply never beats it.
+//
+// Loaded as a content script before content.js (window.RTStream); also
+// require()-able in node for tests via the module.exports guard at the end.
+(function (root) {
+  "use strict";
+
+  // Which requests carry an answer stream, per provider. The tee in the page
+  // keeps its own copy of these hints (it must be self-contained); this copy
+  // lets the content script double-check what it was handed, and lets tests
+  // pin the shapes down. Keep the two in step.
+  const STREAM_HINTS = {
+    // POST /backend-api/conversation (older) or /backend-api/f/conversation,
+    // but not the title/prepare side requests on the same prefix.
+    chatgpt: (url, method) =>
+      method === "POST" &&
+      /\/backend-api\/(f\/)?conversation(\/|\?|$)/.test(url) &&
+      !/(gen_title|prepare|init|autosave)/.test(url),
+    // POST /api/organizations/<id>/chat_conversations/<id>/completion
+    claude: (url, method) =>
+      method === "POST" && /chat_conversations\/[^/?]+\/completion(\?|$)/.test(url),
+    // Gemini's generate call; batchexecute carries other RPCs too, so the
+    // generic parser + DOM preference have to absorb the noise.
+    gemini: (url, method) =>
+      method === "POST" && /(StreamGenerate|batchexecute)/.test(url),
+    // Best-effort: muse.ai / meta.ai generate-ish POSTs, minus the
+    // housekeeping endpoints that would only add noise.
+    muse: (url, method) =>
+      method === "POST" &&
+      /(generate|chat|completion|message|stream)/i.test(url) &&
+      !/(auth|login|logout|settings|upload|feedback|telemetry|analytics|\/log\b|presence|typing)/i.test(url),
+  };
+
+  function isStreamUrl(provider, url, method) {
+    const hint = STREAM_HINTS[provider];
+    if (!hint || typeof url !== "string") return false;
+    try {
+      return !!hint(url, String(method || "GET").toUpperCase());
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Split an SSE buffer into complete events' data payloads, keeping the
+  // incomplete tail buffered for the next chunk.
+  function sseEvents(buffer) {
+    const events = [];
+    const parts = buffer.split(/\r?\n\r?\n/);
+    const rest = parts.pop();
+    for (const part of parts) {
+      const data = [];
+      for (const line of part.split(/\r?\n/)) {
+        if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+      }
+      if (data.length) events.push(data.join("\n"));
+    }
+    return { events, rest };
+  }
+
+  // A parser whose feed/flush share one event handler. `handle(payload)`
+  // updates state; `current()` returns the best text so far ("" for none).
+  function sseParser(handle, current) {
+    let buffer = "";
+    const out = () => {
+      const text = current();
+      return text ? { text } : null;
+    };
+    return {
+      feed(chunk) {
+        if (typeof chunk !== "string" || !chunk) return out();
+        buffer += chunk;
+        // A runaway buffer means the shape isn't SSE after all; keep only
+        // the tail so memory stays bounded and later events can still land.
+        if (buffer.length > 2 * 1024 * 1024) buffer = buffer.slice(-512 * 1024);
+        const split = sseEvents(buffer);
+        buffer = split.rest;
+        for (const ev of split.events) handle(ev);
+        return out();
+      },
+      flush() {
+        if (buffer.trim()) {
+          const split = sseEvents(buffer + "\n\n");
+          for (const ev of split.events) handle(ev);
+          buffer = "";
+        }
+        return out();
+      },
+      text: current,
+    };
+  }
+
+  function partsText(message) {
+    const parts = message && message.content && message.content.parts;
+    if (!Array.isArray(parts)) return "";
+    return parts.filter((p) => typeof p === "string").join("");
+  }
+
+  // ChatGPT: SSE where message.content.parts holds cumulative text (older
+  // shape, sometimes nested under a delta's v), and newer delta events append
+  // with { v: "..." } aimed at the content parts. Handle both, keep longest.
+  function chatgptParser() {
+    let best = "";
+    let appended = "";
+    const consider = (text) => {
+      if (typeof text === "string" && text.length > best.length) best = text;
+    };
+    return sseParser(
+      (ev) => {
+        if (ev === "[DONE]") return;
+        let j;
+        try {
+          j = JSON.parse(ev);
+        } catch (e) {
+          return;
+        }
+        if (!j || typeof j !== "object") return;
+        const message = j.message || (j.v && typeof j.v === "object" ? j.v.message : null);
+        // Never let the echoed user turn pose as the answer.
+        if (message && !(message.author && message.author.role === "user")) {
+          consider(partsText(message));
+        }
+        if (typeof j.v === "string" && (!j.p || /content\/parts/.test(j.p))) {
+          appended += j.v;
+          consider(appended);
+        }
+      },
+      () => best
+    );
+  }
+
+  // Claude: SSE content_block_delta events append delta.text; the older
+  // shape sends { completion: "..." } cumulatively. Thinking deltas
+  // (delta.thinking) are not answer text and are left out.
+  function claudeParser() {
+    let text = "";
+    return sseParser(
+      (ev) => {
+        let j;
+        try {
+          j = JSON.parse(ev);
+        } catch (e) {
+          return;
+        }
+        if (!j || typeof j !== "object") return;
+        if (j.delta && typeof j.delta.text === "string") text += j.delta.text;
+        else if (
+          j.type === "content_block_start" &&
+          j.content_block &&
+          j.content_block.type === "text" &&
+          typeof j.content_block.text === "string" &&
+          j.content_block.text.length > text.length
+        ) {
+          text = j.content_block.text;
+        } else if (typeof j.completion === "string" && j.completion.length > text.length) {
+          text = j.completion;
+        }
+      },
+      () => text
+    );
+  }
+
+  // Gemini / Muse: no stable documented shape. Best-effort: pull long JSON
+  // string values that look like prose and keep the longest, which on these
+  // sites is usually the cumulative answer. Raw chunks still go through
+  // mediaUrls() in the caller, and the DOM reply wins whenever it's longer.
+  function genericParser() {
+    let best = "";
+    const consider = (chunk) => {
+      const strings = chunk.match(/"((?:[^"\\]|\\.){40,})"/g) || [];
+      for (const s of strings) {
+        let v;
+        try {
+          v = JSON.parse(s);
+        } catch (e) {
+          continue;
+        }
+        if (
+          typeof v === "string" &&
+          v.length > best.length &&
+          /[a-z]{3,} [a-z]{3,}/i.test(v) &&
+          !/^https?:/i.test(v) &&
+          // Reject payload plumbing: mostly punctuation/escapes, no prose.
+          (v.match(/[a-z]/gi) || []).length > v.length * 0.4
+        ) {
+          best = v;
+        }
+      }
+    };
+    return {
+      feed(chunk) {
+        if (typeof chunk === "string" && chunk) {
+          try {
+            consider(chunk);
+          } catch (e) {}
+        }
+        return best ? { text: best } : null;
+      },
+      flush() {
+        return best ? { text: best } : null;
+      },
+      text: () => best,
+    };
+  }
+
+  function makeParser(provider) {
+    if (provider === "chatgpt") return chatgptParser();
+    if (provider === "claude") return claudeParser();
+    return genericParser();
+  }
+
+  // Media URLs inside a raw stream chunk: file-extension URLs anywhere, plus
+  // the AI sites' media CDNs, whose URLs often carry no extension at all
+  // (files.oaiusercontent.com/file-…?se=…). Icon/avatar/logo URLs are
+  // plumbing, not reply media, and are dropped.
+  const MEDIA_RE =
+    /https?:\/\/[^\s"'\\<>]+?\.(?:png|jpe?g|webp|gif|mp4|webm|mov)(?:\?[^\s"'\\<>]*)?/gi;
+  const MEDIA_HOST_RE =
+    /https?:\/\/(?:[a-z0-9-]+\.)*(?:oaiusercontent\.com|googleusercontent\.com|fbcdn\.net|googlevideo\.com)\/[^\s"'\\<>]+/gi;
+
+  function mediaUrls(text) {
+    if (typeof text !== "string" || !text) return [];
+    // Stream payloads escape URLs JSON-style: \/ and &.
+    const plain = text.replace(/\\\//g, "/").replace(/\\u0026/gi, "&");
+    const found = (plain.match(MEDIA_RE) || []).concat(plain.match(MEDIA_HOST_RE) || []);
+    const out = [];
+    const seen = new Set();
+    for (let url of found) {
+      url = url.replace(/[)\]}>,;.]+$/, "");
+      if (/(favicon|icon|logo|avatar|sprite|emoji)/i.test(url)) continue;
+      if (!seen.has(url)) {
+        seen.add(url);
+        out.push(url);
+      }
+    }
+    return out;
+  }
+
+  const api = { makeParser, mediaUrls, isStreamUrl };
+  root.RTStream = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof globalThis !== "undefined" ? globalThis : this);
+
 // Runs inside chatgpt.com, claude.ai, gemini.google.com and muse.ai.
 // It only acts when the extension's own background worker asks it to.
 (() => {
@@ -285,6 +535,98 @@ function airtProviderForHost(host) {
   if (!providerId) return;
   const P = AIRT_PROVIDERS[providerId];
   let busy = false;
+
+  // The run in flight, if any: its stop flag, and the answer text/media the
+  // page's own stream has yielded so far. The background worker taps that
+  // stream in the page (fetch/XHR tee) and it posts chunks here; they are
+  // only listened to while a run is active, and the DOM reply remains the
+  // fallback whenever the stream says less.
+  let activeRun = null;
+  const streamApi = () => (typeof RTStream !== "undefined" ? RTStream : null);
+  const squashText = (v) => (v || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  // Longer wins; on a tie the first (DOM) text wins, as it's formatted.
+  const betterText = (a, b) => ((b || "").length > (a || "").length ? b : a || "");
+
+  function reportStreamProgress(run) {
+    const st = run.stream;
+    st.reportTimer = null;
+    // No writing progress before the baseline is taken (freshFn set): a
+    // side request during model/tool setup must not pose as the answer.
+    if (run.terminal || run.stopped || !run.freshFn || !st.text || st.text === st.lastReported) return;
+    const dom = run.freshFn && run.freshFn() ? lastResponseText() : "";
+    if (st.text.length <= dom.length) return;
+    st.lastReported = st.text;
+    st.lastReportAt = Date.now();
+    report("progress", { jobId: run.jobId, status: "writing", text: st.text, warning: run.warnFn ? run.warnFn() : undefined });
+  }
+  function considerStreamText(run, text) {
+    const st = run.stream;
+    if (!text || text.length <= st.text.length) return;
+    // The stream can echo the prompt back (user turn, generic payloads);
+    // that is never the answer.
+    if (squashText(text) === squashText(run.prompt)) return;
+    st.text = text;
+    // Writing progress from the stream, throttled: at most every 250ms,
+    // with a trailing report so the latest text still lands promptly.
+    const wait = 250 - (Date.now() - st.lastReportAt);
+    if (wait <= 0) reportStreamProgress(run);
+    else if (!st.reportTimer) st.reportTimer = setTimeout(() => reportStreamProgress(run), wait);
+  }
+  function onStreamMessage(ev) {
+    try {
+      const run = activeRun;
+      if (!run || run.terminal) return;
+      if (ev.source !== window || ev.origin !== location.origin) return;
+      const d = ev.data;
+      if (!d || d.__rtStream !== true) return;
+      const api = streamApi();
+      if (!api) return;
+      if (d.url && !api.isStreamUrl(providerId, d.url, "POST")) return;
+      const st = run.stream;
+      const id = d.id || d.url || "stream";
+      if (d.kind === "start") {
+        st.sawStart = true;
+        st.ended = false;
+        st.active += 1;
+        if (!st.parsers.has(id)) st.parsers.set(id, api.makeParser(providerId));
+      } else if (d.kind === "chunk" && typeof d.text === "string") {
+        let parser = st.parsers.get(id);
+        if (!parser) {
+          parser = api.makeParser(providerId);
+          st.parsers.set(id, parser);
+          st.sawStart = true;
+        }
+        const res = parser.feed(d.text);
+        for (const url of api.mediaUrls(d.text)) st.media.add(url);
+        if (res && res.text) considerStreamText(run, res.text);
+      } else if (d.kind === "end" || d.kind === "error") {
+        const parser = st.parsers.get(id);
+        if (parser && parser.flush) {
+          const res = parser.flush();
+          if (res && res.text) considerStreamText(run, res.text);
+        }
+        st.active = Math.max(0, st.active - 1);
+        if (st.sawStart && st.active === 0) st.ended = true;
+      }
+    } catch (e) {
+      /* a stream hiccup must never break the run; the DOM fallback stands */
+    }
+  }
+  window.addEventListener("message", onStreamMessage);
+
+  // Stream-found media, merged into the DOM-collected list for packMedia.
+  function mergedRawMedia(run, raw) {
+    const out = (raw || []).slice();
+    if (!run) return out;
+    const known = new Set(out.flatMap((m) => [m.url, m.poster]).filter(Boolean));
+    for (const url of run.stream.media) {
+      if (known.has(url) || out.length >= 12) continue;
+      const kind = /\.(mp4|webm|mov)(\?|$)/i.test(url) ? "video" : /\.gif(\?|$)/i.test(url) ? "gif" : "image";
+      out.push({ kind, url, alt: "" });
+      known.add(url);
+    }
+    return out;
+  }
 
   // Chrome slows timers in tabs that sit in the background (to about once a
   // minute after five minutes), which made replies take many minutes or never
@@ -372,7 +714,7 @@ function airtProviderForHost(host) {
   // so check the start and the end.)
   function echoesPrompt(el, prompt) {
     if (!el || !prompt) return false;
-    const text = squash(el.innerText || "");
+    const text = squash(el.innerText || el.textContent || "");
     const whole = squash(prompt);
     if (!text || !whole) return false;
     return text.includes(whole.slice(0, 60)) || text.includes(whole.slice(-60)) || whole.includes(text.slice(0, 60));
@@ -385,7 +727,7 @@ function airtProviderForHost(host) {
   function textAfterPrompt() {
     if (!currentPrompt) return "";
     const main = document.querySelector("main") || document.body;
-    const page = main.innerText || "";
+    const page = main.innerText || main.textContent || "";
     const probe = currentPrompt.trim().split("\n").pop().slice(-60);
     const at = probe ? page.lastIndexOf(probe) : -1;
     if (at < 0) return "";
@@ -417,8 +759,30 @@ function airtProviderForHost(host) {
     "[class*='screen-reader' i]",
   ];
   const UI_LINES = /^(copy|edit|retry|redo|share|good response|bad response|show thinking|hide thinking|thinking…?|thought for .*|searched( the web)?.*|sources|(gemini|chatgpt|claude|muse|you) said)$/i;
+  // In a background tab the AI sites skip rendering off-screen turns
+  // (content-visibility), so innerText comes back empty or partial until
+  // the tab is opened — which is why replies only appeared after opening
+  // the ChatGPT tab. Read the DOM text directly as the fallback.
+  function domText(el) {
+    const parts = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    let lastBlock = null;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest("script,style")) continue;
+      const block = parent.closest("p,li,h1,h2,h3,h4,pre,blockquote,tr");
+      if (block && block !== lastBlock && parts.length) parts.push("\n");
+      lastBlock = block;
+      const v = node.nodeValue;
+      if (v && v.trim()) parts.push(v.trim());
+    }
+    return parts.join(" ").replace(/ *\n */g, "\n").trim();
+  }
   function answerText(el) {
-    let text = el.innerText || "";
+    const rendered = el.innerText || "";
+    const plain = domText(el);
+    let text = plain.length > rendered.trim().length * 1.4 ? plain : rendered;
     for (const sel of NOT_ANSWER) {
       let parts = [];
       try {
@@ -427,7 +791,7 @@ function airtProviderForHost(host) {
         continue;
       }
       for (const part of parts) {
-        const t = (part.innerText || "").trim();
+        const t = (part.innerText || part.textContent || "").trim();
         if (t && t.length < text.length) text = text.replace(t, "");
       }
     }
@@ -534,7 +898,7 @@ function airtProviderForHost(host) {
     let node = el;
     for (let i = 0; i < 16 && node && node !== document.body && node.tagName !== "MAIN"; i++, node = node.parentElement) {
       if (unionOf(P.responses, node).length > 1) break;
-      if ((P.done || []).some((s) => { try { return Array.from(node.querySelectorAll(s)).some(visible); } catch (e) { return false; } })) return node;
+      if ((P.done || []).some((s) => { try { return Array.from(node.querySelectorAll(s)).some((el) => visible(el) || document.hidden); } catch (e) { return false; } })) return node;
     }
     // No done-actions found: stay with the known turn element, not a huge
     // ancestor that might hold the sidebar or the composer's attachments.
@@ -553,7 +917,7 @@ function airtProviderForHost(host) {
     if (!box) return false;
     return (P.done || []).some((s) => {
       try {
-        return Array.from(box.querySelectorAll(s)).some(visible);
+        return Array.from(box.querySelectorAll(s)).some((el) => visible(el) || document.hidden);
       } catch (e) {
         return false;
       }
@@ -567,16 +931,16 @@ function airtProviderForHost(host) {
     if (!box) return false;
     for (const s of P.mediaPending || ["[aria-busy='true']"]) {
       try {
-        if (Array.from(box.querySelectorAll(s)).some(visible)) return true;
+        if (Array.from(box.querySelectorAll(s)).some((el) => visible(el) || document.hidden)) return true;
       } catch (e) {}
     }
-    const lines = (box.innerText || "").split("\n").map((t) => t.trim()).filter(Boolean);
+    const lines = (box.innerText || box.textContent || "").split("\n").map((t) => t.trim()).filter(Boolean);
     return lines.some((t) => t.length < 90 && /^(creating|generating|rendering|making|drawing|working on).*(image|picture|video|gif|artwork)?[.…]*$/i.test(t));
   }
 
   async function waitFor(fn, timeoutMs, stepMs = 250) {
     const end = Date.now() + timeoutMs;
-    while (Date.now() < end) {
+    while (Date.now() < end && !(activeRun && activeRun.stopped)) {
       const v = fn();
       if (v) return v;
       await sleep(stepMs);
@@ -798,6 +1162,7 @@ function airtProviderForHost(host) {
     const box = composerBox(input);
     const names = files.map((f) => f.name);
     for (const method of P.attachOrder || ["input", "paste", "drop"]) {
+      if (activeRun && activeRun.stopped) throw new Error("Stopped.");
       const before = snapshot(box);
       let ok = false;
       try {
@@ -809,6 +1174,7 @@ function airtProviderForHost(host) {
       // Give a slow preview time to appear before trying the next method,
       // or the same files get attached again by paste/drop.
       const seen = await waitFor(() => attached(box, before, names), 10000, 250);
+      if (activeRun && activeRun.stopped) throw new Error("Stopped.");
       if (!seen) continue;
       // Wait for uploads to finish before sending; never send mid-upload.
       await sleep(800);
@@ -824,6 +1190,7 @@ function airtProviderForHost(host) {
 
   async function typePrompt(text) {
     const input = await waitFor(() => first(P.input), 15000);
+    if (activeRun && activeRun.stopped) throw new Error("Stopped.");
     if (!input) throw new Error("Couldn’t find the message box. Are you signed in on this site?");
     input.focus();
 
@@ -874,6 +1241,8 @@ function airtProviderForHost(host) {
       const b = first(P.send);
       return b && !b.disabled && b.getAttribute("aria-disabled") !== "true" ? b : null;
     }, waitMs || 5000);
+    // A stop pressed while waiting for the send button must not send.
+    if (activeRun && activeRun.stopped) throw new Error("Stopped.");
     if (button) button.click();
     else input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
     // Confirm it actually sent instead of waiting minutes for a reply to a
@@ -1283,14 +1652,57 @@ function airtProviderForHost(host) {
     busy = true;
     const warnings = [];
     const warn = () => (warnings.length ? warnings.join(" ") : undefined);
+    let partialText = "";
+    let stopResolve = null;
+    activeRun = {
+      jobId,
+      prompt,
+      stopped: false,
+      terminal: false,
+      warnFn: warn,
+      freshFn: null,
+      stopPromise: new Promise((r) => (stopResolve = r)),
+      stopResolve,
+      stream: { parsers: new Map(), text: "", media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
+    };
+    const runState = activeRun;
+    const throwIfStopped = () => {
+      if (runState.stopped) throw new Error("Stopped.");
+    };
+    // Terminal "stopped": partial text (best of stream/DOM) and whatever
+    // media is already in the reply, packed — file collection is skipped.
+    const reportStopped = async (packedMedia) => {
+      if (runState.terminal) return;
+      let media = packedMedia;
+      if (!media) {
+        let raw = [];
+        try {
+          raw = runState.freshFn && runState.freshFn() ? replyMedia() : [];
+        } catch (e) {}
+        raw = mergedRawMedia(runState, raw);
+        media = raw.length ? await packMedia(raw).catch(() => []) : [];
+        if (media.warning) warnings.push(media.warning);
+      }
+      if (runState.terminal) return;
+      runState.terminal = true;
+      let domText = "";
+      try {
+        domText = runState.freshFn && runState.freshFn() ? lastResponseText() : "";
+      } catch (e) {}
+      report("stopped", { jobId, text: betterText(betterText(domText, partialText), runState.stream.text), warning: warn(), media, chatUrl: location.href });
+    };
     // Tells Roundtable every 20 seconds that this tab is still working, so it can
     // tell a slow answer from one that was lost.
-    const beat = setInterval(() => (linked() ? report("progress", { jobId, beat: true }) : clearInterval(beat)), 20000);
+    const beat = setInterval(() => {
+      if (!linked()) clearInterval(beat);
+      else if (!runState.terminal && !runState.stopped) report("progress", { jobId, beat: true });
+    }, 20000);
     try {
       report("progress", { jobId, status: "starting", text: "" });
 
       // Wait for the page to be ready (signed-in composer present).
       await waitFor(() => first(P.input) || signedOut(), 20000);
+      throwIfStopped();
       if (signedOut()) throw new Error(`You’re signed out of ${P.name}. Sign in on ${P.host} in this browser, then send again.`);
 
       if (model && model.toLowerCase() !== "auto") {
@@ -1298,6 +1710,7 @@ function airtProviderForHost(host) {
         if (w) warnings.push(w);
       }
       // Match the site's tools to this request's mode, every time.
+      throwIfStopped();
       const cleared = await clearOtherTools(mode || "chat");
       if (!cleared) throw new Error(`${P.name} still has another tool switched on, so nothing was sent. Switch it off on ${P.host} and send again.`);
       let toolStatus = null;
@@ -1307,10 +1720,12 @@ function airtProviderForHost(host) {
         if (toolStatus.status === "failed")
           warnings.push(`Couldn’t switch on ${P.name}’s ${MODE_WORD[mode] || mode} tool (${toolStatus.reason}), so the request was made in words instead.`);
       }
+      throwIfStopped();
       if (Array.isArray(files) && files.length) {
         report("progress", { jobId, status: "attaching", text: "", warning: warn() });
         await attachFiles(files);
       }
+      throwIfStopped();
 
       currentPrompt = "";
       // Baseline on the conversation as it stands: replies, turns, the last
@@ -1346,11 +1761,14 @@ function airtProviderForHost(host) {
         return false;
       };
 
+      runState.freshFn = isFresh;
+      throwIfStopped();
       const input = await typePrompt(prompt);
       sentAt = Date.now();
       await clickSend(input, files && files.length ? 60000 : 5000, () => isFresh() || userEcho() || isGenerating());
       currentPrompt = prompt;
       report("progress", { jobId, status: "sent", text: "", warning: warn(), toolStatus: toolStatus ? toolStatus.status : undefined });
+      throwIfStopped();
 
       const mediaMode = mode === "image" || mode === "video" || mode === "gif";
       const started = await waitFor(
@@ -1358,6 +1776,7 @@ function airtProviderForHost(host) {
         files && files.length ? 180000 : mediaMode ? (mode === "image" ? 180000 : 300000) : 90000,
         500
       );
+      throwIfStopped();
       if (!started) throw new Error("No reply appeared in time.");
 
       const slowMedia = mode === "video" || mode === "gif";
@@ -1372,14 +1791,17 @@ function airtProviderForHost(host) {
       const mediaGraceMs = mode === "image" ? 90000 : 300000;
       const deadline = Date.now() + (slowMedia ? 20 : 15) * 60 * 1000;
       let exitReason = "deadline";
-      while (Date.now() < deadline) {
-        await sleep(1000);
+      while (Date.now() < deadline && !runState.stopped) {
+        await Promise.race([sleep(1000), runState.stopPromise]);
+        if (runState.stopped) break;
         tick += 1;
         if (tick % 10 === 0) { try { const b = lastTurn(); if (b) b.scrollIntoView({ block: "end" }); } catch (e) {} }
         const generating = isGenerating();
         if (generating) { sawGenerating = true; mediaGraceUntil = 0; }
         const fresh = isFresh();
-        const t = fresh ? lastResponseText() : "";
+        // Best of DOM and stream: the stream usually leads, the DOM is
+        // formatted and catches what the parser missed.
+        const t = betterText(fresh ? lastResponseText() : "", runState.stream.text);
         const media = fresh ? replyMedia() : [];
         const sig = t + "|" + media.length + "|" + mediaSig(media);
         if (sig !== lastSig) {
@@ -1387,11 +1809,12 @@ function airtProviderForHost(host) {
           stableTicks = 0;
           if (t !== lastText) {
             lastText = t;
+            partialText = t;
             report("progress", { jobId, status: "writing", text: t, warning: warn() });
           }
           continue;
         }
-        if (!t && !media.length && !generating) {
+        if (!t && !media.length && !runState.stream.media.size && !generating) {
           emptyTicks += 1;
           const emptyNeed = wantsMedia ? Math.max(slowMedia ? 300 : 180, mediaGraceMs / 1000) : 180;
           if (emptyTicks >= emptyNeed) {
@@ -1403,7 +1826,10 @@ function airtProviderForHost(host) {
         emptyTicks = 0;
         if (generating) continue;
         stableTicks += 1;
-        const need = wantsMedia && media.length ? 4 : sawGenerating ? 3 : 12;
+        // The site's own stream ending, with text in hand and nothing still
+        // generating, is a stronger finish signal than text stability alone.
+        const streamDone = runState.stream.ended && !!runState.stream.text;
+        const need = streamDone ? 1 : wantsMedia && media.length ? 4 : sawGenerating ? 3 : 12;
         const finished = replyFinished(lastResponseEl()) && stableTicks >= 1;
         if (finished || stableTicks >= need) {
           // Words done is not media done: in image/video/GIF mode, keep
@@ -1413,30 +1839,41 @@ function airtProviderForHost(host) {
             if (!mediaGraceUntil) mediaGraceUntil = Date.now() + mediaGraceMs;
             if (Date.now() < mediaGraceUntil) continue;
           }
-          exitReason = finished ? "finished" : "stable";
+          exitReason = finished ? "finished" : streamDone ? "stream" : "stable";
           break;
         }
       }
 
+      if (runState.stopped) {
+        await reportStopped();
+        return;
+      }
       // Only a fresh reply counts: never attach the previous answer's
-      // pictures/files to a failed or empty one.
-      const freshFinal = isFresh();
+      // pictures/files to a failed or empty one. Stream text captured during
+      // this run counts as fresh even if the DOM reply never rendered.
+      const freshFinal = isFresh() || !!runState.stream.text;
+      lastText = betterText(betterText(isFresh() ? lastResponseText() : "", lastText), runState.stream.text);
+      partialText = lastText;
       if (!freshFinal && !lastText) throw new Error(`No reply appeared on ${P.name}. Open the chat there to check what happened.`);
       if (exitReason === "empty" && !lastText && !replyMedia().length)
         throw new Error(`${P.name} didn’t reply. It may have hit a limit or an error; open the chat there to check.`);
       if (exitReason === "deadline") warnings.push(`Roundtable stopped waiting on ${P.name}; this may be incomplete. Open the chat there to check.`);
-      const raw = freshFinal ? replyMedia() : [];
+      const raw = mergedRawMedia(runState, isFresh() ? replyMedia() : []);
       if (wantsMedia && !raw.length) warnings.push(`No ${MODE_WORD[mode] || "file"} came back yet. Open the chat on ${P.name} to check.`);
       const media = raw.length ? await packMedia(raw) : [];
       if (media.warning) warnings.push(media.warning);
+      if (runState.stopped) {
+        await reportStopped(media);
+        return;
+      }
       // Files the AI made (PDF, Word, sheets, code files…), fetched from the
       // whole turn container, the way the site saves them.
-      const parts = freshFinal ? (replyParts().length ? replyParts().map(turnContainer).filter(Boolean) : [lastTurn()].filter(Boolean)) : [];
+      const parts = isFresh() ? (replyParts().length ? replyParts().map(turnContainer).filter(Boolean) : [lastTurn()].filter(Boolean)) : [];
       const collected = parts.length ? await collectFiles(parts) : { files: [], warning: "" };
       if (collected.warning) warnings.push(collected.warning);
       // Media can appear while files are collected (or only after scrolling):
       // scan again and merge anything new.
-      if (freshFinal) {
+      if (isFresh()) {
         const known = new Set(raw.map((m) => m.url || m.poster).filter(Boolean));
         const extra = replyMedia().filter((m) => !(m.url && known.has(m.url)) && !(m.poster && known.has(m.poster)));
         if (extra.length) {
@@ -1448,12 +1885,24 @@ function airtProviderForHost(host) {
       const fromCode = collected.files.length ? [] : codeFiles(parts, prompt);
       const seenNames = new Set(media.map((m) => m.name));
       for (const f of collected.files.concat(fromCode)) if (!seenNames.has(f.name)) media.push(f);
+      if (runState.stopped) {
+        await reportStopped(media);
+        return;
+      }
+      runState.terminal = true;
       report("done", { jobId, text: lastText, warning: warn(), media, chatUrl: location.href });
     } catch (e) {
-      report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+      if (runState.stopped) {
+        await reportStopped().catch(() => {});
+      } else if (!runState.terminal) {
+        runState.terminal = true;
+        report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+      }
     } finally {
       clearInterval(beat);
+      if (runState.stream.reportTimer) clearTimeout(runState.stream.reportTimer);
       busy = false;
+      if (activeRun === runState) activeRun = null;
     }
   }
 
@@ -1851,6 +2300,23 @@ function airtProviderForHost(host) {
     if (msg.type === "run") {
       sendResponse({ ok: true });
       run(msg);
+      return;
+    }
+    if (msg.type === "stop") {
+      const runState = activeRun;
+      if (runState && runState.jobId === msg.jobId && !runState.terminal) {
+        runState.stopped = true;
+        // Press the site's own stop button so generation actually ends;
+        // the run loop then reports "stopped" with the partial reply.
+        try {
+          const b = first(P.stop);
+          if (b) b.click();
+        } catch (e) {}
+        if (runState.stopResolve) runState.stopResolve();
+        sendResponse({ ok: true, stopped: true });
+      } else {
+        sendResponse({ ok: false, stopped: false });
+      }
       return;
     }
     if (msg.type === "connectors") {

@@ -1,4 +1,4 @@
-Roundtable Bridge 0.12.0 (desktop Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.13.0 (desktop Dia, Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -17,6 +17,16 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.13.0
+  Streaming    Replies stream in as the AI writes them, read from the site's
+               own answer stream, with the page text as fallback. Pressing
+               stop in Roundtable stops the AI and keeps the partial reply;
+               a queued send can be cancelled before it starts.
+  Health       Before typing, Roundtable checks the tab is alive, signed in
+               and has a message box, and says exactly what's wrong if not.
+  Own window   Optional, in the popup's Settings: keep the AI tabs together
+               in one unfocused window instead of among your own tabs.
 
 New in 0.12.0
   Fetched back Answers that finished on the AI site but never arrived in

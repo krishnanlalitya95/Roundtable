@@ -105,6 +105,7 @@ const STATUS_LABEL = {
     writing: "Writing…",
     done: "Done",
     error: "Didn’t finish",
+    stopped: "Stopped",
 }
 const STORE_KEY = "airt.v1"
 const MODES = [
@@ -398,8 +399,30 @@ function parseModels(list) {
 function newId() {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 }
+function isTerminal(s) {
+    return s === "done" || s === "error" || s === "stopped"
+}
 function isBusy(s) {
-    return s !== "done" && s !== "error"
+    return !isTerminal(s)
+}
+// Terminal states are final and mutually exclusive: the first one wins.
+// Once done/error/stopped, a late patch (progress racing the finish, a relay
+// resync, the watchdog, a stop that landed after the answer) must not change
+// the status or overwrite the text/error — that is how a card could read
+// "Writing…" over "Didn’t finish". Non-status patches still land (log state,
+// media attaching, the chat link), except that an absent warning/media/link
+// in a late patch never clears the ones already shown.
+function mergeResult(cur, patch) {
+    if (!isTerminal(cur.status)) return { ...cur, ...patch }
+    const next = { ...cur }
+    let changed = false
+    Object.keys(patch || {}).forEach((k) => {
+        if (k === "status" || k === "text" || k === "error" || k === "heardAt") return
+        if ((k === "warning" || k === "media" || k === "chatUrl") && patch[k] === undefined) return
+        next[k] = patch[k]
+        changed = true
+    })
+    return changed ? next : cur // late progress alone changes nothing at all
 }
 function b64(buf) {
     const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
@@ -464,6 +487,71 @@ async function unseal(key, box) {
     )
     return JSON.parse(new TextDecoder().decode(pt))
 }
+// Relay setup link + join helpers. The setup link carries the three relay
+// values in the URL hash (never sent to a server) so they can be moved to
+// another device without retyping: #relay=<base64url of {v,url,key,pass}>.
+function relayHost(url) {
+    const raw = String(url || "").trim()
+    if (!raw) return ""
+    try {
+        return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "https://" + raw).host
+    } catch (e) {
+        return raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[\/?#]/)[0]
+    }
+}
+function relayJoinErrorText(reason) {
+    let r = ""
+    if (typeof reason === "string") r = reason.trim()
+    else if (reason && typeof reason === "object") r = String(reason.message || reason.reason || "").trim()
+    if (/invalid[^.]*jwt|malformed[^.]*jwt|jwt[^.]*(invalid|malformed|expired)|unauthorized|invalid api ?key|api ?key[^.]*invalid/i.test(r))
+        return "Couldn\u2019t join \u2014 the relay key was rejected. Check it\u2019s the publishable (sb_publishable_\u2026) or legacy anon key, not the secret/service_role key."
+    if (/tenantnotfound|tenant[^.]*not found|realtimedisabled|realtime[^.]*(disabled|not enabled)/i.test(r))
+        return "Couldn\u2019t join \u2014 check the relay URL is your Supabase project URL and that Realtime is enabled for that project."
+    if (/rate.?limit|too many/i.test(r)) return "Couldn\u2019t join \u2014 rate limited. Wait a minute, then try again."
+    if (r) return "Couldn\u2019t join \u2014 " + (r.length > 160 ? r.slice(0, 160).trim() + "\u2026" : r)
+    return "Couldn\u2019t join \u2014 check the URL, key and passphrase match on both"
+}
+function encodeRelaySetup(cfg) {
+    const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, url: cfg.url, key: cfg.key, pass: cfg.pass }))
+    let bin = ""
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+function decodeRelaySetup(payload) {
+    try {
+        if (typeof payload !== "string" || !/^[A-Za-z0-9_-]+$/.test(payload)) return null
+        const b64s = payload.replace(/-/g, "+").replace(/_/g, "/")
+        const bin = atob(b64s + "=".repeat((4 - (b64s.length % 4)) % 4))
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        const obj = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+        if (!obj || obj.v !== 1) return null
+        if (typeof obj.url !== "string" || typeof obj.key !== "string" || typeof obj.pass !== "string") return null
+        const url = obj.url.trim()
+        const key = obj.key.trim()
+        const parsed = new URL(url)
+        if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) return null
+        if (!key || obj.pass.length < 8) return null
+        return { url, key, pass: obj.pass }
+    } catch (e) {
+        return null
+    }
+}
+function takeRelaySetupFromHash() {
+    try {
+        if (!window.location.hash.startsWith("#relay=")) return null
+        const payload = window.location.hash.slice("#relay=".length)
+        // Clear the hash first: the link contains the passphrase and must not
+        // linger in the address bar or history, valid or not.
+        try {
+            window.history.replaceState(null, "", window.location.pathname + window.location.search)
+        } catch (e) {}
+        const cfg = decodeRelaySetup(payload)
+        return cfg ? { cfg } : { error: true }
+    } catch (e) {
+        return { error: true }
+    }
+}
 class Relay {
     async start() {
         try {
@@ -479,17 +567,19 @@ class Relay {
     open() {
         if (this.closed) return
         this.onState("connecting")
-        const host = this.cfg.url.replace(/^https?:\/\//, "").replace(/\/+$/, "")
+        const host = relayHost(this.cfg.url)
+        const apiKey = String(this.cfg.key || "").trim()
         let ws
         try {
-            ws = new WebSocket("wss://" + host + "/realtime/v1/websocket?apikey=" + encodeURIComponent(this.cfg.key) + "&vsn=1.0.0")
+            if (!host) throw new Error("no relay host")
+            ws = new WebSocket("wss://" + host + "/realtime/v1/websocket?apikey=" + encodeURIComponent(apiKey) + "&vsn=1.0.0")
         } catch (e) {
             this.onState("error")
             return
         }
         this.ws = ws
         ws.onopen = () => {
-            this.push(this.topic, "phx_join", {
+            const join = {
                 config: {
                     broadcast: {
                         self: false,
@@ -501,8 +591,12 @@ class Relay {
                     postgres_changes: [],
                     private: false,
                 },
-                access_token: this.cfg.key,
-            })
+            }
+            // New Supabase publishable keys (sb_...) are not JWTs: sending one
+            // as access_token gets the join rejected. Omit it and the server
+            // falls back to the apikey; legacy anon JWTs still send it.
+            if (!apiKey.startsWith("sb_")) join.access_token = apiKey
+            this.push(this.topic, "phx_join", join)
             clearInterval(this.hb)
             this.hb = setInterval(() => this.push("phoenix", "heartbeat", {}), 2e4)
         }
@@ -517,12 +611,16 @@ class Relay {
             if (m.event === "phx_reply" && m.payload && m.payload.status === "ok" && !this.joined) {
                 this.joined = true
                 this.joinFailed = false
+                this.joinError = ""
                 this.onState("open")
             } else if (m.event === "phx_reply" && m.payload && m.payload.status === "error") {
-                // Wrong key/passphrase/URL: say so instead of "Connecting…" forever.
+                // Wrong key/passphrase/URL: say so instead of "Connecting…" forever,
+                // and pass the server's reason up so Settings can explain it.
+                const resp = m.payload.response || {}
+                this.joinError = resp.reason || resp.message || m.payload.reason || ""
                 this.joinFailed = true
                 this.joined = false
-                this.onState("error")
+                this.onState("error", this.joinError)
                 try {
                     ws.close()
                 } catch (e) {}
@@ -539,7 +637,7 @@ class Relay {
             this.joined = false
             this.ws = null
             if (this.closed) return
-            this.onState(this.joinFailed ? "error" : "connecting")
+            this.onState(this.joinFailed ? "error" : "connecting", this.joinFailed ? this.joinError : "")
             clearTimeout(this.retry)
             this.retry = setTimeout(() => this.open(), this.joinFailed ? 15000 : 2500)
         }
@@ -595,6 +693,8 @@ class Relay {
         this.retry = null
         this.closed = false
         this.joined = false
+        this.joinFailed = false
+        this.joinError = ""
         this.topic = ""
         this.key = null
         this.cfg = void 0
@@ -664,6 +764,7 @@ class Relay {
     const composerRef = useRef(null)
     const keysRef = useRef({})
     const [extVersion, setExtVersion] = useState("")
+    const [managedWin, setManagedWin] = useState(false) // Bridge keeps AI tabs in one unfocused window (off until read back)
     const [siteState, setSiteState] = useState({}) // AI id -> "ready", "signin", "closed" or "unknown"
     // Projects keep a log (ROUNDTABLE.md) that every AI is given as context.
     const [projects, setProjects] = useState([])
@@ -721,6 +822,9 @@ class Relay {
     })
     const [hostMode, setHostMode] = useState(false)
     const [relayState, setRelayState] = useState("off")
+    const [relayError, setRelayError] = useState("") // plain-language join failure, shown in Settings
+    const [relayNote, setRelayNote] = useState(null) // { kind: "ok" | "error", text } setup-link banner
+    const [setupLink, setSetupLink] = useState("") // shown only when copying the setup link fails
     const [hosts, setHosts] = useState({}) // hostId -> { name, lastSeen } Macs answering on the relay
     const [hostTick, setHostTick] = useState(0)
     const relayRef = useRef(null)
@@ -739,6 +843,7 @@ class Relay {
     const [queuedNote, setQueuedNote] = useState("")
     const [preparing, setPreparing] = useState(false)
     const [announce, setAnnounce] = useState("")
+    const [stopping, setStopping] = useState({}) // "runId:provider" -> true once Stop is pressed, until it lands
     const [copiedKey, setCopiedKey] = useState("")
     const [composerFocus, setComposerFocus] = useState(false)
     const sheetRef = useRef(null)
@@ -761,10 +866,11 @@ class Relay {
         runs.forEach((r) =>
             r.targets.forEach((t) => {
                 const st = r.results[t] && r.results[t].status
-                if (st === "done" || st === "error") {
+                if (isTerminal(st)) {
                     const k = r.id + ":" + t + ":" + st
                     now.add(k)
-                    if (seen && !seen.has(k)) msg = NAME[t] + (st === "done" ? " finished answering." : " didn’t finish.")
+                    if (seen && !seen.has(k))
+                        msg = NAME[t] + (st === "done" ? " finished answering." : st === "stopped" ? " stopped." : " didn’t finish.")
                 }
             }),
         )
@@ -780,6 +886,26 @@ class Relay {
                 setTimeout(() => setCopiedKey((k) => (k === key ? "" : k)), 1600)
             },
             () => setAnnounce("Copy failed."),
+        )
+    }
+    const copyRelaySetupLink = () => {
+        const link = "https://theroundtable.space/#relay=" + encodeRelaySetup(relayCfgRef.current)
+        const showFallback = () => {
+            setSetupLink(link)
+            setAnnounce("Copy failed \u2014 the setup link is shown below to copy by hand.")
+        }
+        if (!navigator.clipboard || !navigator.clipboard.writeText) {
+            showFallback()
+            return
+        }
+        navigator.clipboard.writeText(link).then(
+            () => {
+                setSetupLink("")
+                setCopiedKey("relay-setup")
+                setAnnounce("Setup link copied.")
+                setTimeout(() => setCopiedKey((k) => (k === "relay-setup" ? "" : k)), 2400)
+            },
+            showFallback,
         )
     }
     // Sheets/settings: focus in on open, focus back on close.
@@ -869,6 +995,7 @@ class Relay {
                     )
                 })
         }
+        const setup = takeRelaySetupFromHash()
         setRelayCfg((v) => {
             const saved = s.relayCfg && typeof s.relayCfg === "object" ? s.relayCfg : {}
             const cfg = { ...v }
@@ -879,8 +1006,22 @@ class Relay {
             if (!cfg.hostId) cfg.hostId = newId()
             if (!cfg.clientId) cfg.clientId = newId()
             if (!cfg.hostName) cfg.hostName = "Mac \u00b7 " + cfg.hostId.slice(0, 4)
+            // A setup link replaces only the three shared values: this device
+            // keeps its own name/identity and host mode is left as it was.
+            if (setup && setup.cfg) {
+                cfg.url = setup.cfg.url
+                cfg.key = setup.cfg.key
+                cfg.pass = setup.cfg.pass
+            }
             return cfg
         })
+        if (setup) {
+            const text = setup.cfg
+                ? "Phone relay settings added from your setup link. On a Mac, turn on \u201cThis computer answers for my phone\u201d in Settings if this Mac should answer."
+                : "That relay setup link wasn\u2019t valid, so nothing was changed. Copy a fresh one from Settings \u2192 Phone relay on a device that\u2019s already set up."
+            setRelayNote({ kind: setup.cfg ? "ok" : "error", text })
+            setAnnounce(text)
+        }
         if (typeof s.hostMode === "boolean") setHostMode(s.hostMode)
         if (s.mode && MODES.some((m) => m.id === s.mode)) setMode(s.mode)
         if (s.modePicks && typeof s.modePicks === "object") setModePicks(s.modePicks)
@@ -991,7 +1132,10 @@ class Relay {
         const r = new Relay(
             relayCfg,
             (m) => relayOnMsgRef.current(m),
-            (st) => setRelayState(st),
+            (st, reason) => {
+                setRelayState(st)
+                setRelayError(st === "error" ? relayJoinErrorText(reason) : "")
+            },
         )
         relayRef.current = r
         r.start()
@@ -1000,6 +1144,9 @@ class Relay {
             if (relayRef.current === r) relayRef.current = null
         }
     }, [loaded, relayReady, relayCfg.url, relayCfg.key, relayCfg.pass])
+    useEffect(() => {
+        setSetupLink("") // a shown fallback link goes stale the moment a value changes
+    }, [relayCfg.url, relayCfg.key, relayCfg.pass])
     useEffect(() => {
         if (!loaded) return
         const onStorage = (e) => {
@@ -1023,20 +1170,15 @@ class Relay {
         window.addEventListener("storage", onStorage)
         return () => window.removeEventListener("storage", onStorage)
     }, [loaded])
+    // Every result patch goes through mergeResult, so no caller (extension
+    // messages, relay res, watchdog, stop) can move a finished card again.
     const updateResult = useCallback((jobId, provider, patch) => {
         setRuns((prev) =>
             prev.map((r) => {
                 if (r.id !== jobId || !r.results[provider]) return r
-                return {
-                    ...r,
-                    results: {
-                        ...r.results,
-                        [provider]: {
-                            ...r.results[provider],
-                            ...patch,
-                        },
-                    },
-                }
+                const merged = mergeResult(r.results[provider], patch)
+                if (merged === r.results[provider]) return r
+                return { ...r, results: { ...r.results, [provider]: merged } }
             }),
         )
     }, [])
@@ -1044,16 +1186,9 @@ class Relay {
         setRuns((prev) =>
             prev.map((r) => {
                 if (r.id !== jobId || !r.results[provider] || r.results[provider].status !== ifStatus) return r
-                return {
-                    ...r,
-                    results: {
-                        ...r.results,
-                        [provider]: {
-                            ...r.results[provider],
-                            ...patch,
-                        },
-                    },
-                }
+                const merged = mergeResult(r.results[provider], patch)
+                if (merged === r.results[provider]) return r
+                return { ...r, results: { ...r.results, [provider]: merged } }
             }),
         )
     }, [])
@@ -1079,20 +1214,32 @@ class Relay {
                 if (msg.warning) patch.warning = msg.warning
                 if (typeof msg.chatUrl === "string" && msg.chatUrl) patch.chatUrl = msg.chatUrl
                 updateResult(msg.jobId, msg.provider, patch)
-            } else if (msg.type === "done") {
-                updateResult(msg.jobId, msg.provider, {
-                    status: "done",
-                    text: msg.text || "",
-                    warning: msg.warning || undefined,
-                    media: Array.isArray(msg.media)
-                        ? msg.media.map((m, i) => {
-                              const id = m.id || msg.jobId + ":" + msg.provider + ":" + i
-                              if (m.data) storeMediaData(id, m.data)
-                              return { ...m, id }
-                          })
-                        : undefined,
-                    chatUrl: typeof msg.chatUrl === "string" ? msg.chatUrl : undefined,
-                })
+            } else if (msg.type === "done" || msg.type === "stopped") {
+                const media = Array.isArray(msg.media)
+                    ? msg.media.map((m, i) => {
+                          const id = m.id || msg.jobId + ":" + msg.provider + ":" + i
+                          if (m.data) storeMediaData(id, m.data)
+                          return { ...m, id }
+                      })
+                    : undefined
+                if (msg.type === "done") {
+                    updateResult(msg.jobId, msg.provider, {
+                        status: "done",
+                        text: msg.text || "",
+                        warning: msg.warning || undefined,
+                        media,
+                        chatUrl: typeof msg.chatUrl === "string" ? msg.chatUrl : undefined,
+                    })
+                } else {
+                    // Stopped keeps whatever partial answer already streamed in:
+                    // only overwrite text/media/link when the message carries them.
+                    const patch = { status: "stopped", error: undefined }
+                    if (msg.text) patch.text = msg.text
+                    if (msg.warning) patch.warning = msg.warning
+                    if (media && media.length) patch.media = media
+                    if (typeof msg.chatUrl === "string" && msg.chatUrl) patch.chatUrl = msg.chatUrl
+                    updateResult(msg.jobId, msg.provider, patch)
+                }
             } else if (msg.type === "error") {
                 updateResult(msg.jobId, msg.provider, {
                     status: "error",
@@ -1599,6 +1746,21 @@ class Relay {
                     remote: true,
                     perTarget,
                 })
+            } else if (m.t === "stop" && typeof m.id === "string" && NAME[m.provider]) {
+                // The phone pressed Stop: forward it to this Mac's Bridge for
+                // that run. Only runs this Mac is answering for the phone can
+                // be stopped this way, never the Mac's own. The stopped state
+                // then flows back to the phone like any other result.
+                if (!forMe || !remoteRuns.current.has(m.id)) return
+                try {
+                    if (portRef.current) portRef.current.postMessage({ type: "stop", jobId: m.id, provider: m.provider })
+                } catch (e) {
+                    portRef.current = null
+                }
+                // Same safety net as a local Stop: if the Bridge never confirms,
+                // settle this card as stopped (the terminal guard keeps a late
+                // done/error from contradicting it).
+                setTimeout(() => updateResult(m.id, m.provider, { status: "stopped", error: undefined }), 8000)
             } else if (m.t === "sync" && Array.isArray(m.ids)) {
                 if (!forMe) return
                 m.ids.forEach((id) => {
@@ -1736,7 +1898,7 @@ class Relay {
             : NAME[id] + " is signed out. Click to open it and sign in."
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.12.1")
+    const hasNew = newerOrSame(extVersion, "0.13.0")
     const reachable = conn === "connected" || (isRemote && relayState === "open" && macOnline)
     const canSend = reachable && !preparing && filesPending === 0 && (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
@@ -1801,6 +1963,56 @@ class Relay {
             window.removeEventListener("focus", onFocus)
         }
     }, [conn, extVersion, request])
+    // Managed AI window (Bridge 0.13.0): read the Bridge's own setting back
+    // whenever it connects, so Settings shows the truth, not a guess.
+    useEffect(() => {
+        if (conn !== "connected" || !hasNew) return
+        let alive = true
+        request({ type: "managedWindow" }).then((res) => {
+            const enabled = res && res.data && typeof res.data.enabled === "boolean" ? res.data.enabled : res && res.enabled
+            if (alive && typeof enabled === "boolean") setManagedWin(enabled)
+        })
+        return () => {
+            alive = false
+        }
+    }, [conn, hasNew, request])
+    const setManagedWindow = (value) => {
+        setManagedWin(value) // answer at once; the Bridge reply reconciles below
+        request({ type: "managedWindow", value }).then((res) => {
+            const enabled = res && res.data && typeof res.data.enabled === "boolean" ? res.data.enabled : res && res.enabled
+            if (typeof enabled === "boolean") setManagedWin(enabled)
+        })
+    }
+    // Stop one answering AI. A run sent through the relay is stopped on the
+    // Mac it was pinned to; anything else goes straight to the local Bridge.
+    // The card settles when "stopped" comes back — or after 8 quiet seconds,
+    // so Stop never leaves a card spinning (the terminal guard then keeps a
+    // late done/error from contradicting the stopped state).
+    const stopResult = (run, t) => {
+        const key = run.id + ":" + t
+        if (stopping[key]) return
+        setStopping((m) => ({ ...m, [key]: true }))
+        setAnnounce("Stopping " + NAME[t] + "…")
+        const host = runHostRef.current[run.id]
+        const relay = relayRef.current
+        if (host && relay) {
+            relay.send({
+                t: "stop",
+                id: run.id,
+                provider: t,
+                to: host === "legacy" ? undefined : host,
+                from: relayCfgRef.current.clientId,
+            })
+        } else if (portRef.current) {
+            try {
+                portRef.current.postMessage({ type: "stop", jobId: run.id, provider: t })
+            } catch (e) {
+                portRef.current = null
+                connect()
+            }
+        }
+        setTimeout(() => updateResult(run.id, t, { status: "stopped", error: undefined }), 8000)
+    }
     const openSite = (id) => {
         try {
             if (portRef.current) portRef.current.postMessage({ type: "openSite", provider: id })
@@ -2442,7 +2654,7 @@ class Relay {
                 if (!r) return
                 // Remember each AI's chat on its site as soon as we know it
                 // (progress, done or error), so the next question resumes it.
-                const terminal = r.status === "done" || r.status === "error"
+                const terminal = isTerminal(r.status)
                 if (run.threadId && (terminal || r.chatUrl)) {
                     const key = r.status + ":" + (r.chatUrl || "") + ":" + (r.plannedAt || run.at)
                     if (r.siteSavedKey !== key) {
@@ -2811,6 +3023,12 @@ class Relay {
                         ) : (
                             "The reply came back empty. Open the chat on " + NAME[t] + " to check."
                         )
+                    ) : r.status === "stopped" ? (
+                        r.media && r.media.length ? (
+                            ""
+                        ) : (
+                            "Stopped before any reply came back."
+                        )
                     ) : (
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 9, color: C.muted }}>
                             <Block size={18} state="thinking" />
@@ -2907,11 +3125,33 @@ class Relay {
                             Try again
                         </button>
                     )}
+                    {isBusy(r.status) && (
+                        <button
+                            className="airt-btn"
+                            style={{
+                                ...smallBtn,
+                                marginLeft: "auto",
+                                padding: "6px 12px",
+                                minHeight: 32,
+                                opacity: stopping[run.id + ":" + t] ? 0.55 : 1,
+                                cursor: stopping[run.id + ":" + t] ? "default" : "pointer",
+                            }}
+                            disabled={!!stopping[run.id + ":" + t]}
+                            onClick={() => stopResult(run, t)}
+                            aria-label={"Stop " + NAME[t]}
+                        >
+                            <span
+                                aria-hidden="true"
+                                style={{ width: 8, height: 8, borderRadius: 2, background: "currentColor", display: "inline-block" }}
+                            />
+                            {stopping[run.id + ":" + t] ? "Stopping…" : "Stop"}
+                        </button>
+                    )}
                 </div>
                 {logLine && r.logged && (
                     <div style={{ padding: "0 16px 12px", fontSize: 12, color: C.faint, lineHeight: 1.5 }}>{"Log: " + logLine}</div>
                 )}
-                {(r.status === "done" || r.status === "error") && (!!text || (!!r.media && r.media.length > 0) || !!link) && (
+                {isTerminal(r.status) && (!!text || (!!r.media && r.media.length > 0) || !!link) && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "6px 14px 14px" }}>
                         {link && (
                             <a
@@ -2925,7 +3165,7 @@ class Relay {
                                 {"Open chat ↗"}
                             </a>
                         )}
-                        {text && r.status === "done" && (
+                        {text && (r.status === "done" || r.status === "stopped") && (
                             <button
                                 className="airt-btn"
                                 style={smallBtn}
@@ -2966,6 +3206,8 @@ class Relay {
             : []
         const canAsk = !(run.files && run.files.length) && others.length > 0
         const many = run.targets.length > 1
+        const busyTargets = run.targets.filter((t) => run.results[t] && isBusy(run.results[t].status))
+        const allStopping = busyTargets.length > 0 && busyTargets.every((t) => stopping[run.id + ":" + t])
         const label = [run.mode && run.mode !== "chat" ? (MODES.find((m) => m.id === run.mode) || { label: "" }).label : ""]
             .filter(Boolean)
             .join(" · ")
@@ -3097,6 +3339,29 @@ class Relay {
                                         </button>
                                     ))}
                                 </span>
+                            )}
+                            {busyTargets.length > 1 && (
+                                <button
+                                    className="airt-btn"
+                                    style={{
+                                        ...smallBtn,
+                                        marginLeft: canAsk ? 4 : "auto",
+                                        padding: "6px 12px",
+                                        minHeight: 32,
+                                        flexShrink: 0,
+                                        opacity: allStopping ? 0.55 : 1,
+                                        cursor: allStopping ? "default" : "pointer",
+                                    }}
+                                    disabled={allStopping}
+                                    onClick={() => busyTargets.forEach((t) => stopResult(run, t))}
+                                    aria-label="Stop all answering AIs"
+                                >
+                                    <span
+                                        aria-hidden="true"
+                                        style={{ width: 8, height: 8, borderRadius: 2, background: "currentColor", display: "inline-block" }}
+                                    />
+                                    {allStopping ? "Stopping…" : "Stop all"}
+                                </button>
                             )}
                         </div>
                     )}
@@ -4009,7 +4274,7 @@ class Relay {
                     ? " From your phone, checks run on " + effectiveHost.name + "."
                     : !canCheckConnectors &&
                       (conn === "connected"
-                          ? " Update Roundtable Bridge to 0.12.1 to check them from here."
+                          ? " Update Roundtable Bridge to 0.13.0 to check them from here."
                           : " Connect Roundtable Bridge, or wait for your Mac, to check them from here.")}
             </div>
             {PROVIDERS.map((p) => {
@@ -4378,6 +4643,30 @@ class Relay {
                     </button>
                 </div>
             </div>
+            {relayNote && (
+                <div
+                    role={relayNote.kind === "error" ? "alert" : "status"}
+                    style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
+                        margin: narrow ? "0 12px 8px" : "0 20px 10px",
+                        padding: "10px 12px",
+                        borderRadius: 14,
+                        background: relayNote.kind === "error" ? C.chip : C.accentBg,
+                        border: "1px solid " + (relayNote.kind === "error" ? "rgba(255,107,91,.4)" : C.border),
+                        fontSize: 12.5,
+                        lineHeight: 1.5,
+                        color: relayNote.kind === "error" ? C.red : C.text,
+                        flexShrink: 0,
+                    }}
+                >
+                    <span style={{ flex: 1, minWidth: 0 }}>{relayNote.text}</span>
+                    <button className="airt-btn" style={{ ...smallBtn, padding: "6px 12px", minHeight: 32 }} onClick={() => setRelayNote(null)}>
+                        Dismiss
+                    </button>
+                </div>
+            )}
             <div style={{ flex: 1, minHeight: 0, display: "flex", position: "relative" }}>
                 {!narrow && !navCollapsed && renderSideNav()}
                 {narrow && navOpen && (
@@ -4475,7 +4764,7 @@ class Relay {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.12.1 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.13.0 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
@@ -4819,6 +5108,47 @@ class Relay {
                         style={{
                             display: "flex",
                             flexDirection: "column",
+                            gap: 6,
+                            borderTop: "1px solid " + C.border,
+                            paddingTop: 16,
+                        }}
+                    >
+                        <div
+                            style={{
+                                fontSize: 11,
+                                fontWeight: 600,
+                                letterSpacing: ".06em",
+                                textTransform: "uppercase",
+                                color: C.faint,
+                            }}
+                        >
+                            AI tabs
+                        </div>
+                        <Toggle
+                            label="Keep AI tabs in one window"
+                            on={managedWin}
+                            onChange={setManagedWindow}
+                            disabled={conn !== "connected" || !hasNew}
+                            hint={
+                                conn !== "connected"
+                                    ? "Needs Roundtable Bridge on this computer"
+                                    : !hasNew
+                                      ? "Update Roundtable Bridge to 0.13.0 to use this"
+                                      : "AI tabs stay together in one window that opens without taking focus"
+                            }
+                        />
+                        <div style={{ color: C.muted, fontSize: 12, lineHeight: 1.5 }}>
+                            {conn !== "connected"
+                                ? "Needs Roundtable Bridge on this computer. On your phone, this is set on each Mac."
+                                : !hasNew
+                                  ? "Update Roundtable Bridge to 0.13.0 to use this."
+                                  : "Claude, ChatGPT, Gemini and Muse tabs stay together in one separate window that opens without taking focus, so Roundtable stays in front while they answer."}
+                        </div>
+                    </div>
+                    <div
+                        style={{
+                            display: "flex",
+                            flexDirection: "column",
                             gap: 10,
                             borderTop: "1px solid " + C.border,
                             borderBottom: "1px solid " + C.border,
@@ -4845,9 +5175,10 @@ class Relay {
                                     lineHeight: 1.5,
                                 }}
                             >
-                                Lets your phone send through your Macs. Enter the same three values on your phone and on each Mac, then turn
-                                on “This computer answers” on each Mac and give it a name (for example iMac or MacBook Air). Your phone can
-                                pick which Mac answers. Everything is encrypted with your passphrase before it leaves the device.
+                                Lets your phone send through your Macs. Enter the same three values on your phone and on each Mac — or fill
+                                them in once here and copy a setup link for the other devices — then turn on “This computer answers” on each
+                                Mac and give it a name (for example iMac or MacBook Air). Your phone can pick which Mac answers. Everything is
+                                encrypted with your passphrase before it leaves the device.
                             </div>
                         </div>
                         <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
@@ -4882,9 +5213,12 @@ class Relay {
                                     key: e.target.value.trim(),
                                 }))
                             }
-                                placeholder="Supabase publishable (anon) key"
+                                placeholder="sb_publishable_… or legacy anon key"
                                 style={inputStyle}
                             />
+                            <span style={{ fontSize: 11.5, color: C.faint, lineHeight: 1.45 }}>
+                                Use the publishable (sb_publishable_…) or legacy anon key — never the secret/service_role key.
+                            </span>
                         </label>
                         <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
                             Relay passphrase
@@ -4921,15 +5255,19 @@ class Relay {
                                 hint="Needs the Roundtable extension on this computer"
                             />
                             <span
+                                role="status"
                                 style={{
                                     fontSize: 12,
-                                    color: relayState === "open" ? C.accentSoft : C.faint,
+                                    lineHeight: 1.45,
+                                    flex: "1 1 220px",
+                                    minWidth: 0,
+                                    color: relayState === "open" ? C.accentSoft : relayState === "error" ? C.red : C.faint,
                                 }}
                             >
                                 {relayState === "open"
                                     ? "Relay on"
                                     : relayState === "error"
-                                      ? "Couldn’t join — check the URL, key and passphrase match on both"
+                                      ? relayError || "Couldn’t join — check the URL, key and passphrase match on both"
                                       : relayState === "connecting"
                                         ? "Connecting…"
                                         : relayReady
@@ -4937,6 +5275,35 @@ class Relay {
                                           : "Off"}
                             </span>
                         </div>
+                        {relayReady && (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                                <button
+                                    className="airt-btn"
+                                    style={{ ...smallBtn, alignSelf: "flex-start", color: copiedKey === "relay-setup" ? C.accentSoft : C.muted }}
+                                    onClick={copyRelaySetupLink}
+                                >
+                                    {copiedKey === "relay-setup" ? "Copied \u2014 open it on the other device" : "Copy setup link for iPhone / other Mac"}
+                                </button>
+                                <div style={{ fontSize: 12, color: C.amber, lineHeight: 1.45 }}>
+                                    The link contains your passphrase — send it only to yourself, and delete it after use.
+                                </div>
+                                {setupLink && (
+                                    <>
+                                        <input
+                                            className="airt-input"
+                                            readOnly
+                                            aria-label="Relay setup link"
+                                            value={setupLink}
+                                            onFocus={(e) => e.target.select()}
+                                            style={inputStyle}
+                                        />
+                                        <div style={{ fontSize: 12, color: C.faint, lineHeight: 1.45 }}>
+                                            Copying didn’t work here, so copy this link by hand instead.
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        )}
                         {hostMode && (
                             <label style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, color: C.muted }}>
                                 This computer’s name (shown on your phone)

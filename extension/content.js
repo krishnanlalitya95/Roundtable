@@ -22,6 +22,98 @@
   const P = AIRT_PROVIDERS[providerId];
   let busy = false;
 
+  // The run in flight, if any: its stop flag, and the answer text/media the
+  // page's own stream has yielded so far. The background worker taps that
+  // stream in the page (fetch/XHR tee) and it posts chunks here; they are
+  // only listened to while a run is active, and the DOM reply remains the
+  // fallback whenever the stream says less.
+  let activeRun = null;
+  const streamApi = () => (typeof RTStream !== "undefined" ? RTStream : null);
+  const squashText = (v) => (v || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  // Longer wins; on a tie the first (DOM) text wins, as it's formatted.
+  const betterText = (a, b) => ((b || "").length > (a || "").length ? b : a || "");
+
+  function reportStreamProgress(run) {
+    const st = run.stream;
+    st.reportTimer = null;
+    // No writing progress before the baseline is taken (freshFn set): a
+    // side request during model/tool setup must not pose as the answer.
+    if (run.terminal || run.stopped || !run.freshFn || !st.text || st.text === st.lastReported) return;
+    const dom = run.freshFn && run.freshFn() ? lastResponseText() : "";
+    if (st.text.length <= dom.length) return;
+    st.lastReported = st.text;
+    st.lastReportAt = Date.now();
+    report("progress", { jobId: run.jobId, status: "writing", text: st.text, warning: run.warnFn ? run.warnFn() : undefined });
+  }
+  function considerStreamText(run, text) {
+    const st = run.stream;
+    if (!text || text.length <= st.text.length) return;
+    // The stream can echo the prompt back (user turn, generic payloads);
+    // that is never the answer.
+    if (squashText(text) === squashText(run.prompt)) return;
+    st.text = text;
+    // Writing progress from the stream, throttled: at most every 250ms,
+    // with a trailing report so the latest text still lands promptly.
+    const wait = 250 - (Date.now() - st.lastReportAt);
+    if (wait <= 0) reportStreamProgress(run);
+    else if (!st.reportTimer) st.reportTimer = setTimeout(() => reportStreamProgress(run), wait);
+  }
+  function onStreamMessage(ev) {
+    try {
+      const run = activeRun;
+      if (!run || run.terminal) return;
+      if (ev.source !== window || ev.origin !== location.origin) return;
+      const d = ev.data;
+      if (!d || d.__rtStream !== true) return;
+      const api = streamApi();
+      if (!api) return;
+      if (d.url && !api.isStreamUrl(providerId, d.url, "POST")) return;
+      const st = run.stream;
+      const id = d.id || d.url || "stream";
+      if (d.kind === "start") {
+        st.sawStart = true;
+        st.ended = false;
+        st.active += 1;
+        if (!st.parsers.has(id)) st.parsers.set(id, api.makeParser(providerId));
+      } else if (d.kind === "chunk" && typeof d.text === "string") {
+        let parser = st.parsers.get(id);
+        if (!parser) {
+          parser = api.makeParser(providerId);
+          st.parsers.set(id, parser);
+          st.sawStart = true;
+        }
+        const res = parser.feed(d.text);
+        for (const url of api.mediaUrls(d.text)) st.media.add(url);
+        if (res && res.text) considerStreamText(run, res.text);
+      } else if (d.kind === "end" || d.kind === "error") {
+        const parser = st.parsers.get(id);
+        if (parser && parser.flush) {
+          const res = parser.flush();
+          if (res && res.text) considerStreamText(run, res.text);
+        }
+        st.active = Math.max(0, st.active - 1);
+        if (st.sawStart && st.active === 0) st.ended = true;
+      }
+    } catch (e) {
+      /* a stream hiccup must never break the run; the DOM fallback stands */
+    }
+  }
+  window.addEventListener("message", onStreamMessage);
+
+  // Stream-found media, merged into the DOM-collected list for packMedia.
+  function mergedRawMedia(run, raw) {
+    const out = (raw || []).slice();
+    if (!run) return out;
+    const known = new Set(out.flatMap((m) => [m.url, m.poster]).filter(Boolean));
+    for (const url of run.stream.media) {
+      if (known.has(url) || out.length >= 12) continue;
+      const kind = /\.(mp4|webm|mov)(\?|$)/i.test(url) ? "video" : /\.gif(\?|$)/i.test(url) ? "gif" : "image";
+      out.push({ kind, url, alt: "" });
+      known.add(url);
+    }
+    return out;
+  }
+
   // Chrome slows timers in tabs that sit in the background (to about once a
   // minute after five minutes), which made replies take many minutes or never
   // come back. So waits are timed by the extension's background worker, whose
@@ -334,7 +426,7 @@
 
   async function waitFor(fn, timeoutMs, stepMs = 250) {
     const end = Date.now() + timeoutMs;
-    while (Date.now() < end) {
+    while (Date.now() < end && !(activeRun && activeRun.stopped)) {
       const v = fn();
       if (v) return v;
       await sleep(stepMs);
@@ -556,6 +648,7 @@
     const box = composerBox(input);
     const names = files.map((f) => f.name);
     for (const method of P.attachOrder || ["input", "paste", "drop"]) {
+      if (activeRun && activeRun.stopped) throw new Error("Stopped.");
       const before = snapshot(box);
       let ok = false;
       try {
@@ -567,6 +660,7 @@
       // Give a slow preview time to appear before trying the next method,
       // or the same files get attached again by paste/drop.
       const seen = await waitFor(() => attached(box, before, names), 10000, 250);
+      if (activeRun && activeRun.stopped) throw new Error("Stopped.");
       if (!seen) continue;
       // Wait for uploads to finish before sending; never send mid-upload.
       await sleep(800);
@@ -582,6 +676,7 @@
 
   async function typePrompt(text) {
     const input = await waitFor(() => first(P.input), 15000);
+    if (activeRun && activeRun.stopped) throw new Error("Stopped.");
     if (!input) throw new Error("Couldn’t find the message box. Are you signed in on this site?");
     input.focus();
 
@@ -632,6 +727,8 @@
       const b = first(P.send);
       return b && !b.disabled && b.getAttribute("aria-disabled") !== "true" ? b : null;
     }, waitMs || 5000);
+    // A stop pressed while waiting for the send button must not send.
+    if (activeRun && activeRun.stopped) throw new Error("Stopped.");
     if (button) button.click();
     else input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
     // Confirm it actually sent instead of waiting minutes for a reply to a
@@ -1041,14 +1138,57 @@
     busy = true;
     const warnings = [];
     const warn = () => (warnings.length ? warnings.join(" ") : undefined);
+    let partialText = "";
+    let stopResolve = null;
+    activeRun = {
+      jobId,
+      prompt,
+      stopped: false,
+      terminal: false,
+      warnFn: warn,
+      freshFn: null,
+      stopPromise: new Promise((r) => (stopResolve = r)),
+      stopResolve,
+      stream: { parsers: new Map(), text: "", media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
+    };
+    const runState = activeRun;
+    const throwIfStopped = () => {
+      if (runState.stopped) throw new Error("Stopped.");
+    };
+    // Terminal "stopped": partial text (best of stream/DOM) and whatever
+    // media is already in the reply, packed — file collection is skipped.
+    const reportStopped = async (packedMedia) => {
+      if (runState.terminal) return;
+      let media = packedMedia;
+      if (!media) {
+        let raw = [];
+        try {
+          raw = runState.freshFn && runState.freshFn() ? replyMedia() : [];
+        } catch (e) {}
+        raw = mergedRawMedia(runState, raw);
+        media = raw.length ? await packMedia(raw).catch(() => []) : [];
+        if (media.warning) warnings.push(media.warning);
+      }
+      if (runState.terminal) return;
+      runState.terminal = true;
+      let domText = "";
+      try {
+        domText = runState.freshFn && runState.freshFn() ? lastResponseText() : "";
+      } catch (e) {}
+      report("stopped", { jobId, text: betterText(betterText(domText, partialText), runState.stream.text), warning: warn(), media, chatUrl: location.href });
+    };
     // Tells Roundtable every 20 seconds that this tab is still working, so it can
     // tell a slow answer from one that was lost.
-    const beat = setInterval(() => (linked() ? report("progress", { jobId, beat: true }) : clearInterval(beat)), 20000);
+    const beat = setInterval(() => {
+      if (!linked()) clearInterval(beat);
+      else if (!runState.terminal && !runState.stopped) report("progress", { jobId, beat: true });
+    }, 20000);
     try {
       report("progress", { jobId, status: "starting", text: "" });
 
       // Wait for the page to be ready (signed-in composer present).
       await waitFor(() => first(P.input) || signedOut(), 20000);
+      throwIfStopped();
       if (signedOut()) throw new Error(`You’re signed out of ${P.name}. Sign in on ${P.host} in this browser, then send again.`);
 
       if (model && model.toLowerCase() !== "auto") {
@@ -1056,6 +1196,7 @@
         if (w) warnings.push(w);
       }
       // Match the site's tools to this request's mode, every time.
+      throwIfStopped();
       const cleared = await clearOtherTools(mode || "chat");
       if (!cleared) throw new Error(`${P.name} still has another tool switched on, so nothing was sent. Switch it off on ${P.host} and send again.`);
       let toolStatus = null;
@@ -1065,10 +1206,12 @@
         if (toolStatus.status === "failed")
           warnings.push(`Couldn’t switch on ${P.name}’s ${MODE_WORD[mode] || mode} tool (${toolStatus.reason}), so the request was made in words instead.`);
       }
+      throwIfStopped();
       if (Array.isArray(files) && files.length) {
         report("progress", { jobId, status: "attaching", text: "", warning: warn() });
         await attachFiles(files);
       }
+      throwIfStopped();
 
       currentPrompt = "";
       // Baseline on the conversation as it stands: replies, turns, the last
@@ -1104,11 +1247,14 @@
         return false;
       };
 
+      runState.freshFn = isFresh;
+      throwIfStopped();
       const input = await typePrompt(prompt);
       sentAt = Date.now();
       await clickSend(input, files && files.length ? 60000 : 5000, () => isFresh() || userEcho() || isGenerating());
       currentPrompt = prompt;
       report("progress", { jobId, status: "sent", text: "", warning: warn(), toolStatus: toolStatus ? toolStatus.status : undefined });
+      throwIfStopped();
 
       const mediaMode = mode === "image" || mode === "video" || mode === "gif";
       const started = await waitFor(
@@ -1116,6 +1262,7 @@
         files && files.length ? 180000 : mediaMode ? (mode === "image" ? 180000 : 300000) : 90000,
         500
       );
+      throwIfStopped();
       if (!started) throw new Error("No reply appeared in time.");
 
       const slowMedia = mode === "video" || mode === "gif";
@@ -1130,14 +1277,17 @@
       const mediaGraceMs = mode === "image" ? 90000 : 300000;
       const deadline = Date.now() + (slowMedia ? 20 : 15) * 60 * 1000;
       let exitReason = "deadline";
-      while (Date.now() < deadline) {
-        await sleep(1000);
+      while (Date.now() < deadline && !runState.stopped) {
+        await Promise.race([sleep(1000), runState.stopPromise]);
+        if (runState.stopped) break;
         tick += 1;
         if (tick % 10 === 0) { try { const b = lastTurn(); if (b) b.scrollIntoView({ block: "end" }); } catch (e) {} }
         const generating = isGenerating();
         if (generating) { sawGenerating = true; mediaGraceUntil = 0; }
         const fresh = isFresh();
-        const t = fresh ? lastResponseText() : "";
+        // Best of DOM and stream: the stream usually leads, the DOM is
+        // formatted and catches what the parser missed.
+        const t = betterText(fresh ? lastResponseText() : "", runState.stream.text);
         const media = fresh ? replyMedia() : [];
         const sig = t + "|" + media.length + "|" + mediaSig(media);
         if (sig !== lastSig) {
@@ -1145,11 +1295,12 @@
           stableTicks = 0;
           if (t !== lastText) {
             lastText = t;
+            partialText = t;
             report("progress", { jobId, status: "writing", text: t, warning: warn() });
           }
           continue;
         }
-        if (!t && !media.length && !generating) {
+        if (!t && !media.length && !runState.stream.media.size && !generating) {
           emptyTicks += 1;
           const emptyNeed = wantsMedia ? Math.max(slowMedia ? 300 : 180, mediaGraceMs / 1000) : 180;
           if (emptyTicks >= emptyNeed) {
@@ -1161,7 +1312,10 @@
         emptyTicks = 0;
         if (generating) continue;
         stableTicks += 1;
-        const need = wantsMedia && media.length ? 4 : sawGenerating ? 3 : 12;
+        // The site's own stream ending, with text in hand and nothing still
+        // generating, is a stronger finish signal than text stability alone.
+        const streamDone = runState.stream.ended && !!runState.stream.text;
+        const need = streamDone ? 1 : wantsMedia && media.length ? 4 : sawGenerating ? 3 : 12;
         const finished = replyFinished(lastResponseEl()) && stableTicks >= 1;
         if (finished || stableTicks >= need) {
           // Words done is not media done: in image/video/GIF mode, keep
@@ -1171,30 +1325,41 @@
             if (!mediaGraceUntil) mediaGraceUntil = Date.now() + mediaGraceMs;
             if (Date.now() < mediaGraceUntil) continue;
           }
-          exitReason = finished ? "finished" : "stable";
+          exitReason = finished ? "finished" : streamDone ? "stream" : "stable";
           break;
         }
       }
 
+      if (runState.stopped) {
+        await reportStopped();
+        return;
+      }
       // Only a fresh reply counts: never attach the previous answer's
-      // pictures/files to a failed or empty one.
-      const freshFinal = isFresh();
+      // pictures/files to a failed or empty one. Stream text captured during
+      // this run counts as fresh even if the DOM reply never rendered.
+      const freshFinal = isFresh() || !!runState.stream.text;
+      lastText = betterText(betterText(isFresh() ? lastResponseText() : "", lastText), runState.stream.text);
+      partialText = lastText;
       if (!freshFinal && !lastText) throw new Error(`No reply appeared on ${P.name}. Open the chat there to check what happened.`);
       if (exitReason === "empty" && !lastText && !replyMedia().length)
         throw new Error(`${P.name} didn’t reply. It may have hit a limit or an error; open the chat there to check.`);
       if (exitReason === "deadline") warnings.push(`Roundtable stopped waiting on ${P.name}; this may be incomplete. Open the chat there to check.`);
-      const raw = freshFinal ? replyMedia() : [];
+      const raw = mergedRawMedia(runState, isFresh() ? replyMedia() : []);
       if (wantsMedia && !raw.length) warnings.push(`No ${MODE_WORD[mode] || "file"} came back yet. Open the chat on ${P.name} to check.`);
       const media = raw.length ? await packMedia(raw) : [];
       if (media.warning) warnings.push(media.warning);
+      if (runState.stopped) {
+        await reportStopped(media);
+        return;
+      }
       // Files the AI made (PDF, Word, sheets, code files…), fetched from the
       // whole turn container, the way the site saves them.
-      const parts = freshFinal ? (replyParts().length ? replyParts().map(turnContainer).filter(Boolean) : [lastTurn()].filter(Boolean)) : [];
+      const parts = isFresh() ? (replyParts().length ? replyParts().map(turnContainer).filter(Boolean) : [lastTurn()].filter(Boolean)) : [];
       const collected = parts.length ? await collectFiles(parts) : { files: [], warning: "" };
       if (collected.warning) warnings.push(collected.warning);
       // Media can appear while files are collected (or only after scrolling):
       // scan again and merge anything new.
-      if (freshFinal) {
+      if (isFresh()) {
         const known = new Set(raw.map((m) => m.url || m.poster).filter(Boolean));
         const extra = replyMedia().filter((m) => !(m.url && known.has(m.url)) && !(m.poster && known.has(m.poster)));
         if (extra.length) {
@@ -1206,12 +1371,24 @@
       const fromCode = collected.files.length ? [] : codeFiles(parts, prompt);
       const seenNames = new Set(media.map((m) => m.name));
       for (const f of collected.files.concat(fromCode)) if (!seenNames.has(f.name)) media.push(f);
+      if (runState.stopped) {
+        await reportStopped(media);
+        return;
+      }
+      runState.terminal = true;
       report("done", { jobId, text: lastText, warning: warn(), media, chatUrl: location.href });
     } catch (e) {
-      report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+      if (runState.stopped) {
+        await reportStopped().catch(() => {});
+      } else if (!runState.terminal) {
+        runState.terminal = true;
+        report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+      }
     } finally {
       clearInterval(beat);
+      if (runState.stream.reportTimer) clearTimeout(runState.stream.reportTimer);
       busy = false;
+      if (activeRun === runState) activeRun = null;
     }
   }
 
@@ -1609,6 +1786,23 @@
     if (msg.type === "run") {
       sendResponse({ ok: true });
       run(msg);
+      return;
+    }
+    if (msg.type === "stop") {
+      const runState = activeRun;
+      if (runState && runState.jobId === msg.jobId && !runState.terminal) {
+        runState.stopped = true;
+        // Press the site's own stop button so generation actually ends;
+        // the run loop then reports "stopped" with the partial reply.
+        try {
+          const b = first(P.stop);
+          if (b) b.click();
+        } catch (e) {}
+        if (runState.stopResolve) runState.stopResolve();
+        sendResponse({ ok: true, stopped: true });
+      } else {
+        sendResponse({ ok: false, stopped: false });
+      }
       return;
     }
     if (msg.type === "connectors") {

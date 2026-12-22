@@ -213,6 +213,7 @@ function render() {
   $("extId").title = s.id;
   $("defaults").textContent = "Always allowed: " + (s.defaults || []).map(host).join(", ");
   if (document.activeElement !== $("origins")) $("origins").value = (s.saved || []).filter((o) => !(s.defaults || []).includes(o)).join("\n");
+  if (document.activeElement !== $("managedWindow")) $("managedWindow").checked = !!s.managedWindow;
 
   if ((s.connected || []).length) {
     const c = s.connected[0];
@@ -301,6 +302,14 @@ $("copyId").addEventListener("click", async (e) => {
   b.disabled = true;
   await copyId(b);
   b.disabled = false;
+});
+$("managedWindow").addEventListener("change", async (e) => {
+  const box = e.currentTarget;
+  box.disabled = true;
+  const res = await ask({ type: "setManagedWindow", value: box.checked });
+  if (!res || !res.ok) box.checked = !box.checked;
+  box.disabled = false;
+  refresh();
 });
 $("refresh").addEventListener("click", () => refresh());
 // Save feedback stays until the list is edited again — it is the only record

@@ -6,6 +6,38 @@ importScripts("providers.js");
 const jobs = new Map();
 const pages = new Map(); // port -> { origin, tabId, url, since }
 
+// Terminal = done / error / stopped, mutually exclusive per job+provider.
+// Once one lands, late progress or a second terminal for the same target is
+// ignored, the queue beat stops, and the queue waiter is released once.
+// recentTerminal outlives the job itself (which is deleted when its last
+// target finishes) so stragglers arriving after that are still dropped.
+const TERMINAL_TYPES = new Set(["done", "error", "stopped"]);
+const recentTerminal = new Map(); // "jobId:provider" -> timestamp
+const queueBeats = new Map(); // "jobId:provider" -> interval id
+const terminalKey = (jobId, provider) => jobId + ":" + provider;
+function isTerminal(jobId, provider) {
+  const job = jobs.get(jobId);
+  if (job && job.terminal && job.terminal.has(provider)) return true;
+  return recentTerminal.has(terminalKey(jobId, provider));
+}
+function markTerminal(jobId, provider) {
+  if (!provider || isTerminal(jobId, provider)) return false;
+  const job = jobs.get(jobId);
+  if (job) {
+    job.terminal = job.terminal || new Set();
+    job.terminal.add(provider);
+  }
+  recentTerminal.set(terminalKey(jobId, provider), Date.now());
+  const cutoff = Date.now() - 10 * 60 * 1000;
+  for (const [key, at] of recentTerminal) if (at < cutoff) recentTerminal.delete(key);
+  const beat = queueBeats.get(terminalKey(jobId, provider));
+  if (beat) {
+    clearInterval(beat);
+    queueBeats.delete(terminalKey(jobId, provider));
+  }
+  return true;
+}
+
 function persistJobs() {
   const out = {};
   for (const [id, job] of jobs) {
@@ -21,7 +53,7 @@ async function restoreJobs() {
     for (const [id, saved] of Object.entries(rtJobs)) {
       if (!saved || !Array.isArray(saved.left) || !saved.left.length) continue;
       if (Date.now() - (saved.at || 0) > 30 * 60 * 1000) continue;
-      if (!jobs.has(id)) jobs.set(id, { port: null, left: new Set(saved.left), targets: saved.targets || {} });
+      if (!jobs.has(id)) jobs.set(id, { port: null, left: new Set(saved.left), targets: saved.targets || {}, terminal: new Set() });
     }
     persistJobs();
   } catch (e) {}
@@ -82,8 +114,73 @@ function quickPing(tabId) {
   ]);
 }
 
+// Managed AI window (opt-in, off by default): provider tabs live in one
+// unfocused window of their own instead of among your own tabs. The window
+// id is kept in session storage and validated before every use, since you
+// may close the window at any time.
+async function getManagedWindow() {
+  try {
+    const { managedWindow = false } = await chrome.storage.sync.get("managedWindow");
+    return !!managedWindow;
+  } catch (e) {
+    return false;
+  }
+}
+async function setManagedWindow(value) {
+  await chrome.storage.sync.set({ managedWindow: !!value });
+  return !!value;
+}
+// Parallel sends to different AIs must not each create their own window.
+let managedLock = Promise.resolve();
+function withManagedLock(fn) {
+  const run = managedLock.then(fn, fn);
+  managedLock = run.catch(() => {});
+  return run;
+}
+async function managedWindowId() {
+  const { rtManagedWindowId } = await chrome.storage.session.get("rtManagedWindowId").catch(() => ({}));
+  if (typeof rtManagedWindowId !== "number") return null;
+  const win = await chrome.windows.get(rtManagedWindowId).catch(() => null);
+  if (!win || win.type !== "normal") {
+    await chrome.storage.session.remove("rtManagedWindowId").catch(() => {});
+    return null;
+  }
+  return rtManagedWindowId;
+}
+function rememberManagedWindow(id) {
+  return chrome.storage.session.set({ rtManagedWindowId: id }).catch(() => {});
+}
+// Move an existing provider tab into the managed window (creating the window
+// around it when there isn't one yet), without ever focusing it.
+function placeTabInManagedWindow(tab) {
+  return withManagedLock(async () => {
+    const wid = await managedWindowId();
+    if (wid && tab.windowId === wid) return tab;
+    if (wid) {
+      await chrome.tabs.move(tab.id, { windowId: wid, index: -1 }).catch(() => {});
+    } else {
+      const win = await chrome.windows.create({ tabId: tab.id, focused: false }).catch(() => null);
+      if (win) await rememberManagedWindow(win.id);
+    }
+    return (await chrome.tabs.get(tab.id).catch(() => null)) || tab;
+  });
+}
+function createProviderTab(url, managed) {
+  if (!managed) return chrome.tabs.create({ url, active: false });
+  return withManagedLock(async () => {
+    const wid = await managedWindowId();
+    if (wid) return chrome.tabs.create({ windowId: wid, url, active: false });
+    const win = await chrome.windows.create({ url, focused: false });
+    await rememberManagedWindow(win.id);
+    if (win.tabs && win.tabs[0]) return win.tabs[0];
+    const tabs = await chrome.tabs.query({ windowId: win.id });
+    return tabs[0];
+  });
+}
+
 async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
   const p = AIRT_PROVIDERS[providerId];
+  const managed = await getManagedWindow();
   const home = homeUrl && sameSite(homeUrl, providerId) ? homeUrl : p.home;
   // A Roundtable project carries on in the same chat on each site when it can.
   const resume = !newChat && chatUrl && sameSite(chatUrl, providerId) ? chatUrl : "";
@@ -106,6 +203,7 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
     });
   }
   if (!tab) tab = awake[0] || found[0];
+  if (tab && managed) tab = await placeTabInManagedWindow(tab);
   if (tab && (tab.discarded || tab.status === "unloaded") && !newChat && !resume) {
     await chrome.tabs.reload(tab.id).catch(() => {});
     await sleep(500);
@@ -116,7 +214,7 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
   let target = "";
   if (!tab) {
     target = resume || home;
-    tab = await chrome.tabs.create({ url: target, active: false });
+    tab = await createProviderTab(target, managed);
   } else if (newChat) {
     target = home;
     await chrome.tabs.update(tab.id, { url: home });
@@ -168,8 +266,22 @@ function keepTab(tabId) {
 async function holdAiTabs() {
   for (const id of Object.keys(AIRT_PROVIDERS)) {
     const tabs = await chrome.tabs.query({ url: `https://${AIRT_PROVIDERS[id].host}/*` }).catch(() => []);
-    for (const t of tabs) if (t.autoDiscardable !== false) keepTab(t.id);
+    for (const t of tabs) {
+      if (t.autoDiscardable !== false) keepTab(t.id);
+      // Tap the answer stream early, so it's already in place when a send
+      // lands in this tab (installing is idempotent in the page).
+      if (!t.discarded && t.status !== "unloaded") installStreamTee(t.id, id);
+    }
   }
+}
+
+// Put the fetch/XHR tee into an AI tab's own world, so the site's answer
+// stream is posted to the content script as it arrives. Best-effort: any
+// failure leaves the DOM reply path exactly as it was.
+function installStreamTee(tabId, provider) {
+  return chrome.scripting
+    .executeScript({ target: { tabId }, world: "MAIN", func: installStreamTeeInPage, args: [provider] })
+    .catch(() => {});
 }
 
 // After an install or update, AI tabs that were already open still run the old helper
@@ -269,23 +381,43 @@ const providerQueues = new Map();
 function queueRun(port, jobId, prompt, target, files, dropped) {
   const provider = target && target.provider;
   if (!AIRT_PROVIDERS[provider]) {
-    if (provider) send(port, { type: "error", jobId, provider, error: "Unknown AI." });
+    if (provider && markTerminal(jobId, provider)) send(port, { type: "error", jobId, provider, error: "Unknown AI." });
     finishJobTarget(jobId, provider);
     return;
   }
+  noteJobTarget(jobId, provider, { queued: true, started: false, chatUrl: target.chatUrl || "" });
   const prev = providerQueues.get(provider) || Promise.resolve();
-  // While waiting its turn, keep the card's watchdog fed: it is queued, not lost.
-  const beat = setInterval(() => send(port, { type: "progress", jobId, provider, beat: true, chatUrl: target.chatUrl || "" }), 20000);
+  // While waiting its turn, keep the card's watchdog fed: it is queued, not
+  // lost. The beat stops for good once the target reaches a terminal state
+  // (markTerminal clears it; the check here is the backstop).
+  const beat = setInterval(() => {
+    if (isTerminal(jobId, provider)) {
+      clearInterval(beat);
+      queueBeats.delete(terminalKey(jobId, provider));
+      return;
+    }
+    send(port, { type: "progress", jobId, provider, beat: true, chatUrl: target.chatUrl || "" });
+  }, 20000);
+  queueBeats.set(terminalKey(jobId, provider), beat);
   const next = prev
     .then(() => {
       clearInterval(beat);
+      queueBeats.delete(terminalKey(jobId, provider));
       return runTarget(port, jobId, prompt, target, files, dropped);
     })
-    .catch(() => clearInterval(beat));
+    .catch(() => {
+      clearInterval(beat);
+      queueBeats.delete(terminalKey(jobId, provider));
+    });
   providerQueues.set(provider, next);
 }
 
 function finishJobTarget(jobId, provider) {
+  const beat = queueBeats.get(terminalKey(jobId, provider));
+  if (beat) {
+    clearInterval(beat);
+    queueBeats.delete(terminalKey(jobId, provider));
+  }
   const job = jobs.get(jobId);
   if (!job) return;
   job.left.delete(provider);
@@ -299,14 +431,53 @@ function noteJobTarget(jobId, provider, patch) {
   job.targets[provider] = { ...(job.targets[provider] || {}), ...patch };
   persistJobs();
 }
+// The one way a target ends: first terminal wins, later ones are dropped,
+// the queue waiter is released exactly once, and the job forgets the target.
+function deliverTerminal(msg) {
+  if (!markTerminal(msg.jobId, msg.provider)) return false;
+  deliver(msg);
+  releaseJobWaiter(msg.jobId, msg.provider);
+  finishJobTarget(msg.jobId, msg.provider);
+  return true;
+}
 // Tab closed or reloaded mid-run: the content script is gone, so report now
 // instead of leaving the card waiting for an answer that can't arrive.
 function failJobTarget(jobId, provider, error) {
   const job = jobs.get(jobId);
-  if (!job || !job.left.has(provider)) return;
-  deliver({ type: "error", jobId, provider, error, chatUrl: (job.targets && job.targets[provider] && job.targets[provider].chatUrl) || "" });
-  releaseJobWaiter(jobId, provider);
-  finishJobTarget(jobId, provider);
+  if (!job || !job.left.has(provider) || isTerminal(jobId, provider)) return;
+  deliverTerminal({ type: "error", jobId, provider, error, chatUrl: (job.targets && job.targets[provider] && job.targets[provider].chatUrl) || "" });
+}
+
+// Site pressed stop. Queued/still-opening targets are cancelled before
+// anything is typed; started ones get the stop forwarded to their tab,
+// whose content script presses the site's stop button and reports the
+// partial reply as "stopped". Unknown or finished targets are ignored.
+function handleStop(msg) {
+  const job = jobs.get(msg.jobId);
+  if (!job) return;
+  const providers = msg.provider ? [msg.provider] : Array.from(job.left);
+  for (const provider of providers) {
+    if (!job.left.has(provider) || isTerminal(msg.jobId, provider)) continue;
+    const t = (job.targets && job.targets[provider]) || {};
+    if (t.started && t.tabId) {
+      chrome.tabs.sendMessage(t.tabId, { type: "stop", jobId: msg.jobId, provider }).catch(() => {
+        // The tab can't be reached; you asked to stop, so "stopped" is the
+        // outcome, and the terminal guard drops any late done from it.
+        const name = (AIRT_PROVIDERS[provider] && AIRT_PROVIDERS[provider].name) || provider;
+        deliverTerminal({
+          type: "stopped",
+          jobId: msg.jobId,
+          provider,
+          text: "",
+          media: [],
+          chatUrl: t.chatUrl || "",
+          warning: "Roundtable couldn’t reach the " + name + " tab to stop it, so it may still finish there.",
+        });
+      });
+    } else {
+      deliverTerminal({ type: "stopped", jobId: msg.jobId, provider, text: "", media: [], chatUrl: t.chatUrl || "", warning: undefined });
+    }
+  }
 }
 
 async function runTarget(port, jobId, prompt, target, files, dropped) {
@@ -315,12 +486,15 @@ async function runTarget(port, jobId, prompt, target, files, dropped) {
     finishJobTarget(jobId, provider);
     return;
   }
+  // Stopped while queued: the "stopped" already went to the page; just
+  // release the queue slot without touching the tab.
+  if (isTerminal(jobId, provider)) return;
+  noteJobTarget(jobId, provider, { queued: false });
   const mode = MODES.includes(target.mode) ? target.mode : "chat";
   const cap = (AIRT_PROVIDERS[provider].capabilities || {})[mode];
   if (cap === "no") {
     const word = { image: "images", video: "video", gif: "GIFs", build: "Canvas/build" }[mode] || mode;
-    send(port, { type: "error", jobId, provider, error: AIRT_PROVIDERS[provider].name + " can’t make " + word + ", so nothing was sent there. Pick an AI that can, or switch mode." });
-    finishJobTarget(jobId, provider);
+    deliverTerminal({ type: "error", jobId, provider, error: AIRT_PROVIDERS[provider].name + " can’t make " + word + ", so nothing was sent there. Pick an AI that can, or switch mode.", chatUrl: target.chatUrl || "" });
     return;
   }
   try {
@@ -335,17 +509,47 @@ async function runTarget(port, jobId, prompt, target, files, dropped) {
     });
     // A new chat for files and generation modes, so tool and attachment state starts clean.
     const tabId = await ensureTab(provider, { ...target, newChat: target.newChat || mode !== "chat" || files.length > 0 });
+    if (isTerminal(jobId, provider)) return;
     keepTab(tabId);
-    noteJobTarget(jobId, provider, { tabId, chatUrl: target.chatUrl || "" });
-    await ensureContentScript(tabId);
-    await chrome.tabs.sendMessage(tabId, { type: "run", jobId, prompt, model: target.model || "Auto", mode, files });
+    noteJobTarget(jobId, provider, { tabId, started: false, chatUrl: target.chatUrl || "" });
+    const ping = await ensureContentScript(tabId);
+    if (isTerminal(jobId, provider)) return;
+    // Pre-send health: fail here, before anything is typed, with the exact
+    // reason — not minutes later inside the run. The content script's own
+    // signed-out check stays as the backstop.
+    const p = AIRT_PROVIDERS[provider];
+    const alive = await chrome.tabs.get(tabId).catch(() => null);
+    if (!alive) throw new Error("The " + p.name + " tab closed before Roundtable could send. Open " + p.host + " in this browser and send again.");
+    let health = ping;
+    if (health && health.signedIn === false)
+      throw new Error("You’re signed out of " + p.name + ". Sign in on " + p.host + " in this browser, then send again.");
+    if (!health || !health.hasInput) {
+      // The composer may still be rendering; give it a few seconds.
+      for (let i = 0; i < 16 && (!health || !health.hasInput); i++) {
+        if (isTerminal(jobId, provider)) return;
+        await sleep(500);
+        health = (await quickPing(tabId)) || health;
+        if (health && health.signedIn === false)
+          throw new Error("You’re signed out of " + p.name + ". Sign in on " + p.host + " in this browser, then send again.");
+      }
+      if (!health || !health.hasInput)
+        throw new Error("Couldn’t find the message box on " + p.name + ". Open " + p.host + " in this browser, sign in and start a chat there, then send again.");
+    }
+    if (isTerminal(jobId, provider)) return;
+    // Tap the answer stream before sending, so no early chunk is missed.
+    await installStreamTee(tabId, provider);
+    if (isTerminal(jobId, provider)) return;
+    // Mark started before handing the run over, so a stop pressed in the
+    // same instant is forwarded to the tab instead of cancelling a run
+    // that is already on its way (tab messages arrive in order).
     noteJobTarget(jobId, provider, { tabId, started: true, startedAt: Date.now() });
+    await chrome.tabs.sendMessage(tabId, { type: "run", jobId, prompt, model: target.model || "Auto", mode, files });
     // The answer itself arrives later via onMessage; the queue slot is held
     // until then by queueRun's caller chain below.
     await waitJobDone(jobId, provider);
   } catch (e) {
-    send(port, { type: "error", jobId, provider, error: e.message || String(e) });
-    finishJobTarget(jobId, provider);
+    if (isTerminal(jobId, provider)) return;
+    deliverTerminal({ type: "error", jobId, provider, error: e.message || String(e), chatUrl: target.chatUrl || "" });
   }
 }
 
@@ -353,6 +557,7 @@ async function runTarget(port, jobId, prompt, target, files, dropped) {
 // generous cap so a lost answer can't block the AI forever.
 const jobWaiters = new Map();
 function waitJobDone(jobId, provider) {
+  if (isTerminal(jobId, provider)) return Promise.resolve();
   return new Promise((resolve) => {
     const key = jobId + ":" + provider;
     const timer = setTimeout(() => {
@@ -490,14 +695,26 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       // The page's sign of life: answering it keeps this worker awake while Roundtable is open.
       send(port, { type: "pong" });
     } else if (msg.type === "hello") {
-      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites", "beat", "check", "ping"] });
+      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites", "beat", "check", "ping", "stream", "stop", "health", "managedWindow"] });
       holdAiTabs();
     } else if (msg.type === "run" && msg.jobId && typeof msg.prompt === "string") {
       const targets = Array.isArray(msg.targets) ? msg.targets : [];
-      jobs.set(msg.jobId, { port, left: new Set(targets.map((t) => t && t.provider).filter(Boolean)), targets: {} });
+      jobs.set(msg.jobId, { port, left: new Set(targets.map((t) => t && t.provider).filter(Boolean)), targets: {}, terminal: new Set() });
+      for (const t of targets) if (t && t.provider) recentTerminal.delete(terminalKey(msg.jobId, t.provider));
       persistJobs();
       const { files, dropped } = cleanFiles(msg.files);
       for (const target of targets) queueRun(port, msg.jobId, msg.prompt, target, files, dropped);
+    } else if (msg.type === "stop" && msg.jobId) {
+      handleStop(msg);
+    } else if (msg.type === "managedWindow" && msg.reqId) {
+      (async () => {
+        try {
+          const enabled = typeof msg.value === "boolean" ? await setManagedWindow(msg.value) : await getManagedWindow();
+          send(port, { type: "reply", reqId: msg.reqId, ok: true, data: { enabled } });
+        } catch (e) {
+          send(port, { type: "reply", reqId: msg.reqId, ok: false, error: e.message || String(e) });
+        }
+      })();
     } else if (msg.type === "listConnectors" && msg.reqId) {
       answerConnectors(port, msg);
     } else if ((msg.type === "listChats" || msg.type === "readChat") && msg.reqId) {
@@ -563,13 +780,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (!msg.jobId) return;
-  // Terminal messages with no matching job (worker restarted, page reconnected)
-  // go to every open Roundtable page; the page dedupes by jobId.
+  // After a terminal done/error/stopped, everything else from that target —
+  // late progress, a second terminal — is dropped.
+  if (msg.provider && isTerminal(msg.jobId, msg.provider)) return;
+  if (TERMINAL_TYPES.has(msg.type)) {
+    // Terminal messages with no matching job (worker restarted, page
+    // reconnected) go to every open Roundtable page via deliver(); the
+    // page dedupes by jobId.
+    deliverTerminal(msg);
+    return;
+  }
   deliver(msg);
-  if (msg.type === "done" || msg.type === "error") {
-    releaseJobWaiter(msg.jobId, msg.provider);
-    finishJobTarget(msg.jobId, msg.provider);
-  } else if (msg.chatUrl && msg.provider) {
+  if (msg.chatUrl && msg.provider) {
     noteJobTarget(msg.jobId, msg.provider, { chatUrl: msg.chatUrl });
   }
 });
@@ -707,6 +929,188 @@ function catchDownloadsInPage(on) {
   if (on) w.__rtCatch.timer = setTimeout(() => (w.__rtCatch.on = false), 30000);
 }
 
+// Runs inside the AI's page (its own world), wrapping fetch and XHR so the
+// site's answer stream is teed to the Roundtable helper in the same tab as
+// it arrives: window.postMessage({__rtStream, kind, id, url, text}).
+// Self-contained (executeScript serialises it), idempotent, and careful
+// never to disturb the page: the original response is returned untouched
+// and every step is guarded. URL hints mirror stream.js — keep in step.
+function installStreamTeeInPage(provider) {
+  const w = window;
+  if (w.__rtStreamTee) {
+    w.__rtStreamTee.provider = provider;
+    return;
+  }
+  const hints = {
+    chatgpt: (url, method) =>
+      method === "POST" &&
+      /\/backend-api\/(f\/)?conversation(\/|\?|$)/.test(url) &&
+      !/(gen_title|prepare|init|autosave)/.test(url),
+    claude: (url, method) =>
+      method === "POST" && /chat_conversations\/[^/?]+\/completion(\?|$)/.test(url),
+    gemini: (url, method) =>
+      method === "POST" && /(StreamGenerate|batchexecute)/.test(url),
+    muse: (url, method) =>
+      method === "POST" &&
+      /(generate|chat|completion|message|stream)/i.test(url) &&
+      !/(auth|login|logout|settings|upload|feedback|telemetry|analytics|\/log\b|presence|typing)/i.test(url),
+  };
+  const state = { provider, seq: 0 };
+  w.__rtStreamTee = state;
+  const matches = (url, method) => {
+    try {
+      const hint = hints[state.provider];
+      return !!hint && hint(String(url || ""), String(method || "GET").toUpperCase());
+    } catch (e) {
+      return false;
+    }
+  };
+  const post = (kind, id, url, text) => {
+    try {
+      w.postMessage({ __rtStream: true, kind, id, url, text: text || "" }, location.origin);
+    } catch (e) {}
+  };
+  // One batched sink per stream: chunks are coalesced for ~100ms (or flushed
+  // at 64KB), each post capped at 256KB, the whole stream capped at 8MB.
+  const makeSink = (id, url) => {
+    let buf = "";
+    let timer = null;
+    let total = 0;
+    let ended = false;
+    const flush = () => {
+      timer = null;
+      if (!buf) return;
+      const text = buf;
+      buf = "";
+      for (let i = 0; i < text.length; i += 262144) post("chunk", id, url, text.slice(i, i + 262144));
+    };
+    return {
+      push(text) {
+        if (ended || !text) return false;
+        total += text.length;
+        if (total > 8 * 1024 * 1024) {
+          buf = "";
+          return false;
+        }
+        buf += text;
+        if (buf.length >= 65536) {
+          if (timer) clearTimeout(timer);
+          flush();
+        } else if (!timer) {
+          timer = setTimeout(flush, 100);
+        }
+        return true;
+      },
+      end(kind) {
+        if (ended) return;
+        ended = true;
+        if (timer) clearTimeout(timer);
+        flush();
+        post(kind, id, url, "");
+      },
+    };
+  };
+
+  try {
+    const origFetch = w.fetch;
+    if (typeof origFetch === "function") {
+      w.fetch = function (input, init) {
+        let url = "";
+        let method = "GET";
+        try {
+          url = typeof input === "string" ? input : (input && input.url) || String(input || "");
+          method = (init && init.method) || (input && input.method) || "GET";
+        } catch (e) {}
+        const result = origFetch.apply(this, arguments);
+        if (matches(url, method)) {
+          const id = "s" + ++state.seq;
+          post("start", id, url, "");
+          const sink = makeSink(id, url);
+          Promise.resolve(result).then(
+            (res) => {
+              try {
+                if (!res || !res.body || !res.clone) {
+                  sink.end("end");
+                  return;
+                }
+                const reader = res.clone().body.getReader();
+                const decoder = new TextDecoder();
+                const pump = () =>
+                  reader.read().then(
+                    ({ done, value }) => {
+                      if (done) {
+                        sink.push(decoder.decode());
+                        sink.end("end");
+                        return;
+                      }
+                      if (!sink.push(decoder.decode(value, { stream: true }))) {
+                        reader.cancel().catch(() => {});
+                        sink.end("end");
+                        return;
+                      }
+                      return pump();
+                    },
+                    () => sink.end("error")
+                  );
+                pump();
+              } catch (e) {
+                sink.end("end");
+              }
+            },
+            () => sink.end("error")
+          );
+        }
+        return result;
+      };
+    }
+  } catch (e) {}
+
+  try {
+    const XHR = w.XMLHttpRequest;
+    if (XHR && XHR.prototype) {
+      const origOpen = XHR.prototype.open;
+      const origSend = XHR.prototype.send;
+      XHR.prototype.open = function (method, url) {
+        try {
+          this.__rtMethod = method;
+          this.__rtUrl = url;
+        } catch (e) {}
+        return origOpen.apply(this, arguments);
+      };
+      XHR.prototype.send = function () {
+        try {
+          if (matches(this.__rtUrl, this.__rtMethod)) {
+            const id = "s" + ++state.seq;
+            const url = String(this.__rtUrl || "");
+            post("start", id, url, "");
+            const sink = makeSink(id, url);
+            let seen = 0;
+            const read = () => {
+              try {
+                if (this.responseType && this.responseType !== "text") return;
+                const text = this.responseText || "";
+                if (text.length > seen) {
+                  sink.push(text.slice(seen));
+                  seen = text.length;
+                }
+              } catch (e) {}
+            };
+            this.addEventListener("progress", read);
+            this.addEventListener("readystatechange", read);
+            this.addEventListener("loadend", () => {
+              read();
+              sink.end("end");
+            });
+            this.addEventListener("error", () => sink.end("error"));
+            this.addEventListener("abort", () => sink.end("error"));
+          }
+        } catch (e) {}
+        return origSend.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
+}
+
 async function handlePopup(msg) {
   if (msg.type === "status") {
     const saved = await allowedOrigins();
@@ -719,9 +1123,11 @@ async function handlePopup(msg) {
       .filter((t) => t.url && allowed.includes(originOf(t.url)) && !connectedTabs.has(t.id))
       .map((t) => ({ tabId: t.id, origin: originOf(t.url) }));
     const sites = await Promise.all(Object.keys(AIRT_PROVIDERS).map(siteStatus));
+    const managedWindow = await getManagedWindow();
     return {
       id: chrome.runtime.id,
       version: chrome.runtime.getManifest().version,
+      managedWindow,
       connected,
       openPages,
       lastBlocked,
@@ -778,6 +1184,10 @@ async function handlePopup(msg) {
     } finally {
       if (!before.some((t) => t.id === id)) chrome.tabs.remove(id).catch(() => {});
     }
+  }
+  if (msg.type === "setManagedWindow") {
+    const managedWindow = await setManagedWindow(!!msg.value);
+    return { ok: true, managedWindow };
   }
   if (msg.type === "openRoundtable") {
     const { home } = await handlePopup({ type: "status" });

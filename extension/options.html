@@ -54,6 +54,15 @@
         <div class="field-hint">Roundtable uses this ID to find the extension. It stays the same when you update.</div>
       </div>
       <div class="field">
+        <label class="toggle-row" for="managedWindow">
+          <span class="toggle-text">
+            <span class="field-label toggle-label">Keep AI tabs in their own window</span>
+            <span class="field-hint toggle-hint">Claude, ChatGPT, Gemini and Muse open in one unfocused window instead of among your own tabs.</span>
+          </span>
+          <input type="checkbox" id="managedWindow" class="toggle" data-action="managed-window">
+        </label>
+      </div>
+      <div class="field">
         <label class="field-label" for="origins">Roundtable addresses allowed</label>
         <div id="defaults" class="field-hint"></div>
         <textarea id="origins" placeholder="https://another-address.example" spellcheck="false"></textarea>
