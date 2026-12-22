@@ -1,4 +1,4 @@
-Roundtable Bridge 0.10.0 (desktop Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.11.0 (desktop Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -17,6 +17,22 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.11.0
+  Queue        Sending to the same AI twice no longer kills the first answer: the
+               second message waits its turn. The signed-in tab with a chat box is
+               picked when several tabs of one site are open.
+  Honest ends  A failed or empty reply no longer comes back as "done" with the
+               previous answer's pictures/files attached, and a reply that timed
+               out says it may be incomplete.
+  Files        Attachments attach once, never send mid-upload, and oversize or
+               uncollectable files are reported instead of silently dropped.
+               The download catcher always switches itself off again.
+  Security     Framer editor previews are no longer always allowed (any Framer page
+               could have driven your AI accounts). Your preview will be blocked
+               once: click the icon and press "Allow and reload".
+  Also         Canvas mode no longer toggles Canvas off when it was already on;
+               Muse past chats read again; popup Check closes tabs it opened.
 
 New in 0.10.0
   Files        Files the AIs make come back into Roundtable as files: ChatGPT's PDF, CSV,
@@ -109,8 +125,8 @@ What each site does from Roundtable
   Muse     files, chat, images and video as best guesses; untested on the live site.
 
 Always allowed: https://theroundtable.space, https://www.theroundtable.space,
-https://theroundtable.framer.ai, https://impartial-frictionless-502157.framer.app
-and Framer's editor preview.
+https://theroundtable.framer.ai and https://impartial-frictionless-502157.framer.app.
+Framer editor previews must be allowed once from the popup.
 Add other addresses under Settings in the popup.
 
 If one AI stops sending, attaching, switching tools, listing chats or reading connectors

@@ -192,12 +192,19 @@
     if (first(P.signedOut || [])) return true;
     if (P.signedOutLabels && P.signedOutLabels.length) {
       const want = P.signedOutLabels.map((l) => l.toLowerCase());
-      for (const el of document.querySelectorAll("button, a, [role='button']")) {
-        const label = (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
-        if (want.includes(label) && visible(el)) return true;
+      // Only chrome around the chat (header/nav), never chat content itself:
+      // an answer containing a "Log in" button must not read as signed out.
+      const roots = Array.from(document.querySelectorAll("header, nav, aside, [role='banner'], [role='navigation']"));
+      const scopes = roots.length ? roots : [document.body];
+      for (const root of scopes) {
+        for (const el of root.querySelectorAll("button, a, [role='button']")) {
+          if (root === document.body && el.closest("main")) continue;
+          const label = (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
+          if (want.includes(label) && visible(el)) return true;
+        }
       }
     }
-    if (P.signedOutText) {
+    if (P.signedOutText && !first(P.input)) {
       const text = ((document.querySelector("main") || document.body).innerText || "").slice(0, 4000);
       if (text.includes(P.signedOutText)) return true;
     }
@@ -267,11 +274,16 @@
   }
 
   function bestMatch(items, labels) {
+    const textOf = (el) => (el.innerText || el.getAttribute("aria-label") || "").trim().toLowerCase();
     for (const label of labels) {
-      const want = label.toLowerCase();
-      const hits = items
-        .filter((el) => (el.innerText || el.getAttribute("aria-label") || "").toLowerCase().includes(want))
-        .sort((a, b) => (a.innerText || "").length - (b.innerText || "").length);
+      const want = label.trim().toLowerCase();
+      const exact = items.find((el) => textOf(el) === want);
+      if (exact) return exact;
+      const starts = items
+        .filter((el) => textOf(el).startsWith(want))
+        .sort((a, b) => textOf(a).length - textOf(b).length);
+      if (starts.length) return starts[0];
+      const hits = items.filter((el) => textOf(el).includes(want)).sort((a, b) => textOf(a).length - textOf(b).length);
       if (hits.length) return hits[0];
     }
     return null;
@@ -388,7 +400,13 @@
     if (names.some((n) => n && now.text.includes(n) && !before.text.includes(n))) return true;
     if (now.imgs > before.imgs) return true;
     if (now.nodes - before.nodes >= 4) return true;
-    return !!first(P.uploading);
+    return (P.uploading || []).some((sel) => {
+      try {
+        return Array.from(box.querySelectorAll(sel)).some(visible);
+      } catch (e) {
+        return false;
+      }
+    });
   }
 
   function dispatchFiles(method, files, input, box) {
@@ -408,14 +426,24 @@
       return true;
     }
     if (method === "drop") {
-      for (const target of [input, box]) {
-        for (const type of ["dragenter", "dragover", "drop"]) {
-          target.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
-        }
+      // One target only: dispatching on input and box (both bubbling) can
+      // attach the same files twice.
+      for (const type of ["dragenter", "dragover", "drop"]) {
+        box.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
       }
       return true;
     }
     return false;
+  }
+
+  function attachedUploading(box) {
+    return (P.uploading || []).some((sel) => {
+      try {
+        return Array.from(box.querySelectorAll(sel)).some(visible);
+      } catch (e) {
+        return false;
+      }
+    });
   }
 
   async function attachFiles(list) {
@@ -434,11 +462,14 @@
         ok = false;
       }
       if (!ok) continue;
-      const seen = await waitFor(() => attached(box, before, names), 5000, 250);
+      // Give a slow preview time to appear before trying the next method,
+      // or the same files get attached again by paste/drop.
+      const seen = await waitFor(() => attached(box, before, names), 10000, 250);
       if (!seen) continue;
-      // Wait for uploads to finish before sending.
+      // Wait for uploads to finish before sending; never send mid-upload.
       await sleep(800);
-      await waitFor(() => !first(P.uploading), 120000, 500);
+      const uploaded = await waitFor(() => !attachedUploading(box), 120000, 500);
+      if (!uploaded) throw new Error(`Your files were still uploading on ${P.name} after two minutes, so nothing was sent there.`);
       await sleep(600);
       return null;
     }
@@ -456,6 +487,15 @@
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
       setter.call(input, text);
       input.dispatchEvent(new Event("input", { bubbles: true }));
+      await sleep(200);
+      if ((input.value || "").trim() !== text.trim()) {
+        // The page reset it: type it the plain way and check again.
+        input.focus();
+        document.execCommand("selectAll", false);
+        document.execCommand("insertText", false, text);
+        await sleep(200);
+      }
+      if (!(input.value || "").trim()) throw new Error("Couldn’t type into the message box.");
       return input;
     }
 
@@ -468,8 +508,12 @@
     input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
     await sleep(300);
 
-    const probe = text.trim().slice(0, 20);
-    if (!(input.innerText || "").includes(probe)) {
+    const squash = (v) => (v || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const probe = squash(text).slice(0, 40);
+    if (probe && !squash(input.innerText).includes(probe)) {
+      // Paste didn't take: clear first so a partial paste can't duplicate it.
+      document.execCommand("selectAll", false);
+      document.execCommand("delete", false);
       document.execCommand("insertText", false, text);
       await sleep(200);
     }
@@ -477,16 +521,23 @@
     return input;
   }
 
-  async function clickSend(input, waitMs) {
+  async function clickSend(input, waitMs, verify) {
+    const sent = () => {
+      const left = (input.innerText || input.value || "").trim();
+      return !left || (verify && verify());
+    };
     const button = await waitFor(() => {
       const b = first(P.send);
       return b && !b.disabled && b.getAttribute("aria-disabled") !== "true" ? b : null;
     }, waitMs || 5000);
-    if (button) {
-      button.click();
-      return;
-    }
+    if (button) button.click();
+    else input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+    // Confirm it actually sent instead of waiting minutes for a reply to a
+    // message that never left the box.
+    if (await waitFor(sent, 5000, 250)) return;
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+    if (await waitFor(sent, 5000, 250)) return;
+    throw new Error(`Roundtable couldn’t send the message on ${P.name}. Open the tab and check the message box.`);
   }
 
   // ---------- Pictures, videos and files in a reply ----------
@@ -507,6 +558,7 @@
     try {
       const res = await fetch(url, { credentials: "include" });
       if (res.ok) {
+        if (Number(res.headers.get("content-length") || 0) > max) return null;
         const blob = await res.blob();
         if (blob.size > max) return null;
         return bytesToDataUrl(await blob.arrayBuffer(), blob.type);
@@ -551,7 +603,10 @@
     const seen = new Set();
     return replyParts()
       .flatMap(mediaIn)
-      .filter((m) => !seen.has(m.url) && seen.add(m.url));
+      .filter((m, i) => {
+        const key = m.url || m.kind + ":" + (m.alt || "") + ":" + i;
+        return !seen.has(key) && seen.add(key);
+      });
   }
 
   // A file name in a label such as "Open animated video kitten-dancing.mp4".
@@ -586,11 +641,12 @@
       seen.add(src);
       found.push({ kind: /\.gif(\?|$)/i.test(src) ? "gif" : "image", url: src, alt: img.alt || "", img });
     });
-    turn.querySelectorAll("video").forEach((v) => {
+    turn.querySelectorAll("video").forEach((v, vi) => {
       if (wraps.some((w) => w.contains(v))) return;
       const src = v.currentSrc || v.src || (v.querySelector("source") || {}).src || "";
-      if (seen.has(src)) return;
-      seen.add(src);
+      const key = src || "video:" + vi;
+      if (seen.has(key)) return;
+      seen.add(key);
       found.push({ kind: "video", url: src, alt: "" });
     });
     turn.querySelectorAll("a[href]").forEach((a) => {
@@ -631,7 +687,7 @@
   // catchDownloads in background.js) and comes back here instead of to the Downloads folder.
   async function collectFiles(parts) {
     const steps = P.fileSteps || [];
-    if (!steps.length || !parts.length) return [];
+    if (!steps.length || !parts.length) return { files: [], warning: "" };
     const got = [];
     const onMsg = (ev) => {
       // Only this page's own window posts these (the catcher runs in it).
@@ -649,8 +705,9 @@
         ok(false);
       }
     });
+    let missed = 0;
     try {
-      if (!armed) return [];
+      if (!armed) return { files: [], warning: "Roundtable couldn’t collect files from " + P.name + " this time." };
       for (const step of steps) {
         const targets = [];
         for (const part of parts) {
@@ -690,7 +747,8 @@
               await sleep(300);
             }
           }
-          await waitFor(() => got.length > before, 8000, 200);
+          const arrived = await waitFor(() => got.length > before, 8000, 200);
+          if (!arrived) missed += 1;
           if (step.context) pressEscape();
           if (step.close) {
             const c = Array.from(document.querySelectorAll(step.close)).filter(visible).pop();
@@ -706,9 +764,21 @@
       } catch (e) {}
       window.removeEventListener("message", onMsg);
     }
-    return got
-      .filter((f) => typeof f.data === "string" && /^data:[\w.+-]+\/[\w.+-]*[;,]/.test(f.data))
-      .map((f) => ({ kind: "file", name: f.name || "file", data: f.data }));
+    let total = 0;
+    const files = [];
+    for (const f of got) {
+      if (typeof f.data !== "string" || !/^data:[\w.+-]+\/[\w.+-]*[;,]/.test(f.data)) continue;
+      if (files.length >= 8 || total + f.data.length > 48 * 1024 * 1024) {
+        missed += 1;
+        continue;
+      }
+      total += f.data.length;
+      files.push({ kind: "file", name: f.name || "file", data: f.data });
+    }
+    return {
+      files,
+      warning: missed ? missed + " file" + (missed > 1 ? "s" : "") + " couldn’t be copied into Roundtable. Open the chat on " + P.name + " to download " + (missed > 1 ? "them" : "it") + "." : "",
+    };
   }
 
   // When files were asked for and the site can only show code (Gemini, Muse code blocks),
@@ -731,6 +801,7 @@
         const named = asked.find((n) => !used.has(n) && n.toLowerCase().endsWith("." + ext));
         const name = named || "snippet-" + (out.length + 1) + "." + ext;
         if (named) used.add(named);
+        if (text.length > 1024 * 1024) return;
         const body = named || lang ? text.replace(new RegExp("^" + head + "\\n"), "") : text;
         const b64 = btoa(unescape(encodeURIComponent(body)));
         out.push({ kind: "file", name, data: "data:" + (MIME_FOR_EXT[ext] || "text/plain") + ";base64," + b64 });
@@ -743,27 +814,33 @@
     const out = [];
     let images = 0;
     let videos = 0;
+    let total = 0;
+    let droppedData = 0;
+    if (list.length > 12) droppedData += list.length - 12;
     for (const m of list.slice(0, 12)) {
       const item = { kind: m.kind, name: m.alt || "", url: /^https:\/\//.test(m.url) ? m.url : "" };
       if ((m.kind === "image" || m.kind === "gif") && images < 6) {
         const data = (await grab(m.url)) || copyDrawn(m.img);
-        if (data) {
+        if (data && total + data.length <= 48 * 1024 * 1024) {
           item.data = data;
+          total += data.length;
           images += 1;
-        }
+        } else if (data) droppedData += 1;
       }
       // Videos come across too, so they play in Roundtable, up to a size a message can carry.
       if (m.kind === "video" && videos < 2) {
         if (!m.url && m.wrap) m.url = await wakeVideo(m.wrap);
         if (!item.url && /^https:\/\//.test(m.url || "")) item.url = m.url;
         const data = await grab(m.url, MAX_VIDEO_BYTES);
-        if (data) {
+        if (data && total + data.length <= 48 * 1024 * 1024) {
           item.data = data;
+          total += data.length;
           videos += 1;
-        }
+        } else if (data) droppedData += 1;
       }
-      out.push(item);
+      if (item.url || item.data || item.name) out.push(item);
     }
+    if (droppedData) out.warning = "Some pictures or videos were too large to copy into Roundtable; open the chat on " + P.name + " for them.";
     return out;
   }
 
@@ -816,7 +893,7 @@
       const isFresh = () => responseCount() > countBefore || turnCount() > turnsBefore || (!!lastResponseEl() && lastResponseEl() !== elBefore);
 
       const input = await typePrompt(prompt);
-      await clickSend(input, files && files.length ? 60000 : 5000);
+      await clickSend(input, files && files.length ? 60000 : 5000, () => isFresh() || isGenerating());
       currentPrompt = prompt;
       report("progress", { jobId, status: "sent", text: "", warning: warn() });
 
@@ -835,6 +912,7 @@
       let emptyTicks = 0;
       let sawGenerating = false;
       const deadline = Date.now() + (slowMedia ? 20 : 15) * 60 * 1000;
+      let exitReason = "deadline";
       while (Date.now() < deadline) {
         await sleep(1000);
         const generating = isGenerating();
@@ -854,30 +932,48 @@
         }
         if (!t && !media.length && !generating) {
           emptyTicks += 1;
-          if (emptyTicks >= (slowMedia ? 600 : 180)) break;
+          if (emptyTicks >= (slowMedia ? 300 : 180)) {
+            exitReason = "empty";
+            break;
+          }
           continue;
         }
         emptyTicks = 0;
         if (generating) continue;
         stableTicks += 1;
         // The site's own sign: the reply's buttons are showing and nothing is being written.
-        if (replyFinished(lastResponseEl()) && (!wantsMedia || media.length) && stableTicks >= 1) break;
+        if (replyFinished(lastResponseEl()) && stableTicks >= 1 && (!wantsMedia || media.length || stableTicks >= 20)) {
+          exitReason = "finished";
+          break;
+        }
         // Once the stop button has come and gone, a few quiet seconds mean it's finished.
         // Without that signal (it moved, or the site never showed one), wait longer,
         // since a model may pause while it searches or thinks.
-        const need = wantsMedia && !media.length ? (slowMedia ? 300 : 20) : wantsMedia ? 4 : sawGenerating ? 3 : 12;
-        if (stableTicks >= need) break;
+        const need = wantsMedia && !media.length ? (slowMedia ? 60 : 20) : wantsMedia ? 4 : sawGenerating ? 3 : 12;
+        if (stableTicks >= need) {
+          exitReason = "stable";
+          break;
+        }
       }
 
-      const raw = replyMedia();
+      // Only a fresh reply counts: never attach the previous answer's
+      // pictures/files to a failed or empty one.
+      const freshFinal = isFresh();
+      if (!freshFinal && !lastText) throw new Error(`No reply appeared on ${P.name}. Open the chat there to check what happened.`);
+      if (exitReason === "empty" && !lastText && !replyMedia().length)
+        throw new Error(`${P.name} didn’t reply. It may have hit a limit or an error; open the chat there to check.`);
+      if (exitReason === "deadline") warnings.push(`Roundtable stopped waiting on ${P.name}; this may be incomplete. Open the chat there to check.`);
+      const raw = freshFinal ? replyMedia() : [];
       if (wantsMedia && !raw.length) warnings.push(`No ${MODE_WORD[mode] || "file"} came back yet. Open the chat on ${P.name} to check.`);
       const media = raw.length ? await packMedia(raw) : [];
+      if (media.warning) warnings.push(media.warning);
       // Files the AI made (PDF, Word, sheets, code files…), fetched the way the site saves them.
-      const parts = replyParts().length ? replyParts() : [lastTurn()].filter(Boolean);
-      const madeFiles = await collectFiles(parts);
-      const fromCode = madeFiles.length ? [] : codeFiles(parts, prompt);
+      const parts = freshFinal ? (replyParts().length ? replyParts() : [lastTurn()].filter(Boolean)) : [];
+      const collected = parts.length ? await collectFiles(parts) : { files: [], warning: "" };
+      if (collected.warning) warnings.push(collected.warning);
+      const fromCode = collected.files.length ? [] : codeFiles(parts, prompt);
       const seenNames = new Set(media.map((m) => m.name));
-      for (const f of madeFiles.concat(fromCode)) if (!seenNames.has(f.name)) media.push(f);
+      for (const f of collected.files.concat(fromCode)) if (!seenNames.has(f.name)) media.push(f);
       report("done", { jobId, text: lastText, warning: warn(), media, chatUrl: location.href });
     } catch (e) {
       report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
@@ -1078,12 +1174,17 @@
     for (const step of cfg.steps || []) {
       if (await waitFor(() => clickByText(step) || null, 4000, 400)) await sleep(1200);
     }
-    const scope = () => first(cfg.scope || ["body"]) || document.body;
+    const scope = () => first(cfg.scope || ["body"]);
     let items = await waitFor(() => {
-      const l = scrapeConnectors(scope());
+      const el = scope();
+      if (!el) return null;
+      const l = scrapeConnectors(el);
       return l.length ? l : null;
     }, 9000, 500);
-    if (!items) items = linkedConnectors(scope());
+    if (!items) {
+      const el = scope();
+      items = el ? linkedConnectors(el) : [];
+    }
     return {
       items: items || [],
       note: items && items.length ? "" : `Couldn’t find a list of connectors on ${P.name}. Check that you’re signed in, or open the page with “Manage”.`,
@@ -1133,7 +1234,7 @@
     if (msg.type === "ping") {
       // Signed in unless the page shows a sign-in screen. A missing chat box only means the
       // page is still loading or on another screen (settings, a project), not that you're out.
-      sendResponse({ ok: true, provider: providerId, signedIn: !signedOut(), hasInput: !!first(P.input) });
+      sendResponse({ ok: true, provider: providerId, signedIn: !signedOut(), hasInput: !!first(P.input), href: location.href });
       return;
     }
     if (msg.type === "check") {

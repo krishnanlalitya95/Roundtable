@@ -1,4 +1,5 @@
 #!/bin/sh
+set -e
 # Rebuild app.js from source:  npm i react@18 react-dom@18 esbuild && sh source/build.sh
 # The build number shown at the bottom of the side list: the UTC date and time of this build.
 b=$(date -u +%y.%m%d.%H%M)

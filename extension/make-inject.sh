@@ -1,4 +1,5 @@
 #!/bin/sh
+set -e
 # Builds inject.js: providers.js and content.js wrapped in one function, for putting the
 # helper into AI tabs that are already open. Wrapped so a second copy in the same tab
 # can't clash with names the first copy declared. Run after changing either file.

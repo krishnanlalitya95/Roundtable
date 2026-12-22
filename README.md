@@ -6,13 +6,15 @@ Live at https://theroundtable.space
 - `index.html`, `app.js`: the site (served by GitHub Pages). `app.js` is built from `source/`.
 - `source/Roundtable.jsx`: the Roundtable page. `source/projects.js`: projects and their GitHub log.
   `source/main.tsx`: which models each AI offers. Rebuild with `source/build.sh`.
-- `brand/`: the Roundtable star mark (SVG and PNG icons)
-- `extension/`: Roundtable Bridge 0.5.0 (ID lljgobmdnpkllpmfahfccdbnkjemecik); load unpacked in chrome://extensions
+- `brand/`: the Roundtable Block mark — four dots in a square, Iris ramp (SVG and PNG icons)
+- `extension/`: Roundtable Bridge 0.11.0 (ID lljgobmdnpkllpmfahfccdbnkjemecik); load unpacked in chrome://extensions
 
 ## How it works
 
-- **One AI at a time.** Pick an AI and send. Turn on **Compare** to ask several at once; their answers show in one reply, with a tab for each AI and the AI's name under its answer.
-  Under any answer, **+ Ask another AI** sends the same message to one more AI and adds its answer as a new tab.
+- **One box, any mix of AIs.** Pick one or several AIs and send; their answers show in one reply, with a tab for each AI.
+  Under any answer, **Also ask** sends the same message to one more AI and adds its answer as a new tab, and
+  **Review with** asks another AI to check an answer. Sending to the same AI twice queues instead of
+  interrupting the answer being written.
 - **Projects.** Make a project, then start as many chats in it as you like (**+ New chat**). A project keeps a log, `ROUNDTABLE.md`, of what was asked and what came of it. Every AI you use in the
   project is given the log, so each one knows what has been done: the whole log when it starts a new chat, and only the
   new entries when it carries on its own earlier chat on its site. Each AI ends its answer with a one-line "Log:" summary,

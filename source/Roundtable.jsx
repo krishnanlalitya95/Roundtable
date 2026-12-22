@@ -235,10 +235,37 @@ function newerOrSame(v, want) {
     }
     return true
 }
+const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+// Saved history from an older/broken version must never crash the page or
+// wedge saving: keep only entries shaped the way the UI expects.
+function cleanStore(raw) {
+    if (!isObj(raw)) return {}
+    const s = { ...raw }
+    if (Array.isArray(s.runs))
+        s.runs = s.runs.filter(
+            (r) =>
+                isObj(r) &&
+                typeof r.id === "string" &&
+                Array.isArray(r.targets) &&
+                r.targets.length &&
+                r.targets.every((t) => NAME[t]) &&
+                isObj(r.results) &&
+                r.targets.every((t) => isObj(r.results[t]) && typeof r.results[t].status === "string"),
+        )
+    else delete s.runs
+    if (Array.isArray(s.chats)) s.chats = s.chats.filter((c) => isObj(c) && typeof c.id === "string" && typeof c.title === "string")
+    else delete s.chats
+    if (Array.isArray(s.projects)) s.projects = s.projects.filter((x) => isObj(x) && typeof x.id === "string" && typeof x.name === "string")
+    else delete s.projects
+    ;["selected", "chosenModel", "homeUrls", "connectors", "modePicks", "relayCfg"].forEach((k) => {
+        if (s[k] !== undefined && !isObj(s[k])) delete s[k]
+    })
+    return s
+}
 function loadStore() {
     try {
         if (typeof window === "undefined") return {}
-        return JSON.parse(window.localStorage.getItem(STORE_KEY) || "{}")
+        return cleanStore(JSON.parse(window.localStorage.getItem(STORE_KEY) || "{}"))
     } catch (e) {
         return {}
     }
@@ -246,7 +273,10 @@ function loadStore() {
 function saveStore(data) {
     try {
         window.localStorage.setItem(STORE_KEY, JSON.stringify(data))
-    } catch (e) {}
+        return true
+    } catch (e) {
+        return false
+    }
 }
 function parseModels(list) {
     const items = (list || "")
@@ -332,7 +362,7 @@ class Relay {
             this.key = s.key
             this.topic = "realtime:" + s.topic
         } catch (e) {
-            this.onState("closed")
+            this.onState("error")
             return
         }
         this.open()
@@ -345,7 +375,7 @@ class Relay {
         try {
             ws = new WebSocket("wss://" + host + "/realtime/v1/websocket?apikey=" + encodeURIComponent(this.cfg.key) + "&vsn=1.0.0")
         } catch (e) {
-            this.onState("closed")
+            this.onState("error")
             return
         }
         this.ws = ws
@@ -377,7 +407,16 @@ class Relay {
             if (m.topic !== this.topic) return
             if (m.event === "phx_reply" && m.payload && m.payload.status === "ok" && !this.joined) {
                 this.joined = true
+                this.joinFailed = false
                 this.onState("open")
+            } else if (m.event === "phx_reply" && m.payload && m.payload.status === "error") {
+                // Wrong key/passphrase/URL: say so instead of "Connecting…" forever.
+                this.joinFailed = true
+                this.joined = false
+                this.onState("error")
+                try {
+                    ws.close()
+                } catch (e) {}
             } else if (m.event === "broadcast" && m.payload && m.payload.event === "box" && this.key) {
                 try {
                     this.onMsg(await unseal(this.key, m.payload.payload.box))
@@ -391,9 +430,9 @@ class Relay {
             this.joined = false
             this.ws = null
             if (this.closed) return
-            this.onState("connecting")
+            this.onState(this.joinFailed ? "error" : "connecting")
             clearTimeout(this.retry)
-            this.retry = setTimeout(() => this.open(), 2500)
+            this.retry = setTimeout(() => this.open(), this.joinFailed ? 15000 : 2500)
         }
         ws.onerror = () => {
             try {
@@ -403,26 +442,34 @@ class Relay {
     }
     push(topic, event, payload) {
         if (!this.ws || this.ws.readyState !== 1) return false
-        this.ws.send(
-            JSON.stringify({
-                topic,
-                event,
-                payload,
-                ref: String(++this.ref),
-            }),
-        )
-        return true
+        try {
+            this.ws.send(
+                JSON.stringify({
+                    topic,
+                    event,
+                    payload,
+                    ref: String(++this.ref),
+                }),
+            )
+            return true
+        } catch (e) {
+            return false
+        }
     }
     async send(obj) {
         if (!this.key || !this.joined) return false
-        const box = await seal(this.key, obj)
-        return this.push(this.topic, "broadcast", {
-            type: "broadcast",
-            event: "box",
-            payload: {
-                box,
-            },
-        })
+        try {
+            const box = await seal(this.key, obj)
+            return this.push(this.topic, "broadcast", {
+                type: "broadcast",
+                event: "box",
+                payload: {
+                    box,
+                },
+            })
+        } catch (e) {
+            return false
+        }
     }
     stop() {
         this.closed = true
@@ -504,6 +551,9 @@ export default function Roundtable(props) {
     const [viewing, setViewing] = useState(null) // a file open in the viewer
     const fileDataRef = useRef({}) // run id -> the uploaded files' contents, kept for this visit
     const [fileNote, setFileNote] = useState("")
+    const [filesPending, setFilesPending] = useState(0)
+    const [storeNote, setStoreNote] = useState("")
+    const skipSaveRef = useRef(false)
     const [dragging, setDragging] = useState(false)
     const fileInputRef = useRef(null)
     const [extVersion, setExtVersion] = useState("")
@@ -610,7 +660,11 @@ export default function Roundtable(props) {
     }, [])
     useEffect(() => {
         if (!loaded) return
-        const keep = runs.slice(-80).map((r) => {
+        if (skipSaveRef.current) {
+            skipSaveRef.current = false
+            return
+        }
+        const keep = runs.filter((r) => !r.remote).slice(-80).map((r) => {
             const results = {}
             Object.keys(r.results).forEach((k) => {
                 const v = r.results[k]
@@ -638,7 +692,9 @@ export default function Roundtable(props) {
                 results,
             }
         })
-        saveStore({
+        const keepChatIds = new Set(keep.map((r) => r.threadId).filter(Boolean))
+        if (activeChat) keepChatIds.add(activeChat)
+        const store = {
             selected,
             chosenModel,
             homeUrls,
@@ -651,14 +707,26 @@ export default function Roundtable(props) {
             modePicks,
             projects,
             activeProject,
-            chats,
+            // Chats whose messages were pruned would otherwise linger as empty shells.
+            chats: chats.filter((c) => keepChatIds.has(c.id)),
             activeChat,
             navCollapsed,
             theme,
             ghToken,
             ghLogin,
             connectors,
-        })
+        }
+        if (!saveStore(store)) {
+            // Browser storage is full: shed older history and retry, and say so.
+            const shed = { ...store, runs: keep.slice(-20) }
+            const shedIds = new Set(shed.runs.map((r) => r.threadId).filter(Boolean))
+            if (activeChat) shedIds.add(activeChat)
+            shed.chats = store.chats.filter((c) => shedIds.has(c.id))
+            if (saveStore(shed)) setStoreNote("Browser storage was full, so older history was trimmed to keep saving.")
+            else if (saveStore({ ...shed, runs: [], chats: [] }))
+                setStoreNote("Browser storage is full: settings are saved, but chat history could not be kept.")
+            else setStoreNote("Browser storage is full, so nothing could be saved. Clear history in Settings.")
+        }
     }, [
         loaded,
         selected,
@@ -698,6 +766,29 @@ export default function Roundtable(props) {
             if (relayRef.current === r) relayRef.current = null
         }
     }, [loaded, relayReady, relayCfg.url, relayCfg.key, relayCfg.pass])
+    useEffect(() => {
+        if (!loaded) return
+        const onStorage = (e) => {
+            if (e.key !== STORE_KEY || !e.newValue) return
+            let s
+            try {
+                s = cleanStore(JSON.parse(e.newValue))
+            } catch (err) {
+                return
+            }
+            // Adopting must not trigger a save back (tabs would ping-pong),
+            // and must not clobber an answer this tab is still waiting for.
+            const busyHere = runsRef.current.some((r) => r.targets.some((t) => r.results[t] && isBusy(r.results[t].status)))
+            const adoptRuns = Array.isArray(s.runs) && !busyHere
+            if (!adoptRuns && !Array.isArray(s.chats) && !Array.isArray(s.projects)) return
+            skipSaveRef.current = true
+            if (adoptRuns) setRuns(s.runs)
+            if (Array.isArray(s.chats)) setChatsNow(() => s.chats)
+            if (Array.isArray(s.projects)) setProjectsNow(() => s.projects)
+        }
+        window.addEventListener("storage", onStorage)
+        return () => window.removeEventListener("storage", onStorage)
+    }, [loaded])
     const updateResult = useCallback((jobId, provider, patch) => {
         setRuns((prev) =>
             prev.map((r) => {
@@ -782,10 +873,30 @@ export default function Roundtable(props) {
             setConn("missing")
             return
         }
+        // Never stack ports: an old one still forwarding messages causes duplicates.
+        try {
+            if (portRef.current) portRef.current.disconnect()
+        } catch (e) {}
+        portRef.current = null
         try {
             const port = rt.connect(extensionId.trim())
+            const helloTimer = setTimeout(() => {
+                // Accepted the port but never said hello (wedged worker, version
+                // mismatch): don't sit on "Checking…" with a usable-looking picker.
+                if (portRef.current !== port || connRef.current === "connected") return
+                try {
+                    port.disconnect()
+                } catch (e) {}
+                portRef.current = null
+                connRef.current = "missing"
+                setConn("missing")
+                const tries = triesRef.current++
+                clearTimeout(retryRef.current)
+                retryRef.current = setTimeout(connect, Math.min(1500 * Math.pow(1.6, tries), 15000))
+            }, 6000)
             port.onMessage.addListener((msg) => {
                 if (msg && msg.type === "hello") {
+                    clearTimeout(helloTimer)
                     // Back in touch: forget the retry count and cancel any pending "not connected".
                     triesRef.current = 0
                     clearTimeout(downRef.current)
@@ -794,6 +905,7 @@ export default function Roundtable(props) {
                 onMessage(msg)
             })
             port.onDisconnect.addListener(() => {
+                clearTimeout(helloTimer)
                 void (rt.lastError && rt.lastError.message)
                 if (portRef.current !== port) return
                 const was = connRef.current
@@ -848,10 +960,20 @@ export default function Roundtable(props) {
                     delete pendingRef.current[reqId]
                     resolve(m)
                 }
-                port.postMessage({
-                    ...msg,
-                    reqId,
-                })
+                try {
+                    port.postMessage({
+                        ...msg,
+                        reqId,
+                    })
+                } catch (e) {
+                    clearTimeout(timer)
+                    delete pendingRef.current[reqId]
+                    if (portRef.current === port) portRef.current = null
+                    resolve({
+                        ok: false,
+                        error: "The Roundtable extension isn’t connected.",
+                    })
+                }
             }),
         [],
     )
@@ -905,12 +1027,12 @@ export default function Roundtable(props) {
     const allowedModels = useCallback((m, p) => (m === "chat" ? models[p] : modeModels[m][p] || null), [models, modeModels])
     const pickFor = useCallback(
         (m, p) => {
-            if (m === "chat") return chosenModel[p] || "Auto"
+            if (m === "chat") return models[p].includes(chosenModel[p]) ? chosenModel[p] : "Auto"
             const list = allowedModels(m, p) || ["Auto"]
             const v = modePicks[m + ":" + p]
             return v && list.indexOf(v) >= 0 ? v : list[0]
         },
-        [chosenModel, modePicks, allowedModels],
+        [chosenModel, modePicks, allowedModels, models],
     )
     const startRun = useCallback(
         (text, shown, targets, fresh, opts) => {
@@ -972,6 +1094,7 @@ export default function Roundtable(props) {
                               body: (opts && opts.body) || shown,
                               projectId: (opts && opts.projectId) || "",
                               threadId: (opts && opts.threadId) || "",
+                              remote: !!(opts && opts.remote),
                               at: Date.now(),
                               targets,
                               results,
@@ -985,11 +1108,24 @@ export default function Roundtable(props) {
                           },
                       ]),
             )
+            const postRun = (msg) => {
+                try {
+                    port.postMessage(msg)
+                } catch (e) {
+                    if (portRef.current === port) portRef.current = null
+                    ;(msg.targets || []).forEach((x) =>
+                        updateResultIf(id, x.provider, "queued", {
+                            status: "error",
+                            error: "The Roundtable extension disconnected. Reload the page and send again.",
+                        }),
+                    )
+                }
+            }
             if (port && perTarget) {
                 // In a project each AI gets its own text: the whole log on a new chat,
                 // or only what's new when it carries on its earlier chat on that site.
                 targets.forEach((t) =>
-                    port.postMessage({
+                    postRun({
                         type: "run",
                         jobId: id,
                         prompt: perTarget[t].prompt,
@@ -1011,7 +1147,7 @@ export default function Roundtable(props) {
                     }),
                 )
             } else if (port) {
-                port.postMessage({
+                postRun({
                     type: "run",
                     jobId: id,
                     prompt: text,
@@ -1029,18 +1165,48 @@ export default function Roundtable(props) {
                     })),
                 })
             } else if (viaMac && relay && !filesBlocked) {
-                relay.send({
-                    t: "req",
-                    id,
-                    prompt: text,
-                    shown,
-                    fresh,
-                    mode: runMode,
-                    targets: targets.map((t) => ({
-                        provider: t,
-                        model: modelFor(t),
-                    })),
-                })
+                // The Mac needs the same per-AI plan this page would use locally:
+                // which site chat to resume (or start fresh), the project/thread
+                // this belongs to, and each AI's own prompt. Without it, phone
+                // messages land in whatever conversation the Mac last used.
+                relay
+                    .send({
+                        t: "req",
+                        id,
+                        prompt: text,
+                        shown,
+                        body: (opts && opts.body) || shown,
+                        fresh,
+                        mode: runMode,
+                        threadId: (opts && opts.threadId) || "",
+                        projectId: (opts && opts.projectId) || "",
+                        seen: seenAt,
+                        perTarget: perTarget
+                            ? Object.fromEntries(
+                                  targets.map((t) => [
+                                      t,
+                                      {
+                                          prompt: perTarget[t].prompt,
+                                          newChat: !!perTarget[t].newChat,
+                                          chatUrl: perTarget[t].chatUrl || "",
+                                      },
+                                  ]),
+                              )
+                            : null,
+                        targets: targets.map((t) => ({
+                            provider: t,
+                            model: modelFor(t),
+                        })),
+                    })
+                    .then((ok) => {
+                        if (ok) return
+                        targets.forEach((t) =>
+                            updateResultIf(id, t, "queued", {
+                                status: "error",
+                                error: "Couldn’t reach your Mac through the relay. Check the relay settings and try again.",
+                            }),
+                        )
+                    })
                 setTimeout(() => {
                     if (ackedRef.current.has(id)) return
                     targets.forEach((t) =>
@@ -1071,24 +1237,48 @@ export default function Roundtable(props) {
                     t: "pong",
                 })
             } else if (m.t === "req" && typeof m.id === "string" && typeof m.prompt === "string" && Array.isArray(m.targets)) {
+                const models = {}
+                const targets = []
+                m.targets.forEach((x) => {
+                    if (x && NAME[x.provider] && !targets.includes(x.provider)) {
+                        targets.push(x.provider)
+                        models[x.provider] = typeof x.model === "string" ? x.model : "Auto"
+                    }
+                })
+                // Only ack a request we can actually run; acking first left the
+                // phone queued forever on an invalid/empty request.
+                if (!targets.length || !m.prompt.trim()) return
                 relay.send({
                     t: "ack",
                     id: m.id,
                 })
                 if (remoteRuns.current.has(m.id)) return
                 remoteRuns.current.add(m.id)
-                const models = {}
-                const targets = []
-                m.targets.forEach((x) => {
-                    if (x && NAME[x.provider]) {
-                        targets.push(x.provider)
-                        models[x.provider] = typeof x.model === "string" ? x.model : "Auto"
-                    }
-                })
+                const perTarget =
+                    m.perTarget && typeof m.perTarget === "object"
+                        ? Object.fromEntries(
+                              targets
+                                  .filter((t) => m.perTarget[t] && typeof m.perTarget[t].prompt === "string")
+                                  .map((t) => [
+                                      t,
+                                      {
+                                          prompt: m.perTarget[t].prompt,
+                                          newChat: !!m.perTarget[t].newChat,
+                                          chatUrl: typeof m.perTarget[t].chatUrl === "string" ? m.perTarget[t].chatUrl : "",
+                                      },
+                                  ]),
+                          )
+                        : null
                 startRun(m.prompt, typeof m.shown === "string" ? m.shown : m.prompt, targets, !!m.fresh, {
                     id: m.id,
                     models,
                     mode: MODES.some((x) => x.id === m.mode) ? m.mode : "chat",
+                    body: typeof m.body === "string" ? m.body : undefined,
+                    threadId: typeof m.threadId === "string" ? m.threadId : "",
+                    projectId: typeof m.projectId === "string" ? m.projectId : "",
+                    seen: m.seen && typeof m.seen === "object" ? m.seen : {},
+                    remote: true,
+                    perTarget: perTarget && targets.every((t) => perTarget[t]) ? perTarget : null,
                 })
             } else if (m.t === "sync" && Array.isArray(m.ids)) {
                 m.ids.forEach((id) => {
@@ -1112,6 +1302,8 @@ export default function Roundtable(props) {
                     text: m.text || "",
                     warning: m.warning || undefined,
                     error: m.error || undefined,
+                    chatUrl: typeof m.chatUrl === "string" && m.chatUrl ? m.chatUrl : undefined,
+                    media: Array.isArray(m.media) && m.media.length ? m.media : undefined,
                 })
             }
         }
@@ -1126,7 +1318,26 @@ export default function Roundtable(props) {
                 run.targets.forEach((t) => {
                     const r = run.results[t]
                     if (!r) return
-                    const sig = r.status + ":" + r.text.length + ":" + (r.warning || "") + ":" + (r.error || "")
+                    const media = (r.media || []).map((x) => ({
+                        kind: x.kind,
+                        name: x.name || "",
+                        url: x.url || "",
+                        // Relay messages are small: carry the file itself only
+                        // when it fits, otherwise the link/name still reach the phone.
+                        data: x.data && x.data.length < 350000 ? x.data : undefined,
+                    }))
+                    const sig =
+                        r.status +
+                        ":" +
+                        r.text.length +
+                        ":" +
+                        (r.warning || "") +
+                        ":" +
+                        (r.error || "") +
+                        ":" +
+                        (r.chatUrl || "") +
+                        ":" +
+                        media.map((x) => x.kind + x.name + x.url + (x.data ? x.data.length : 0)).join(",")
                     const k = run.id + ":" + t
                     if (sentRef.current[k] === sig) return
                     sentRef.current[k] = sig
@@ -1138,6 +1349,8 @@ export default function Roundtable(props) {
                         text: r.text,
                         warning: r.warning,
                         error: r.error,
+                        chatUrl: r.chatUrl || undefined,
+                        media: media.length ? media : undefined,
                     })
                 })
             })
@@ -1167,13 +1380,19 @@ export default function Roundtable(props) {
         return () => clearInterval(timer)
     }, [isRemote, relayState])
     // An AI is offline when the extension isn't reachable or the AI's site says you're signed out.
-    const extDown = !isRemote && (conn === "missing" || conn === "denied")
+    const extDown = !isRemote && conn !== "connected"
     const offline = (id) => extDown || siteState[id] === "signin"
-    const offlineWhy = (id) => (extDown ? "Roundtable Bridge isn’t connected" : NAME[id] + " is signed out. Click to open it and sign in.")
+    const offlineWhy = (id) =>
+        extDown
+            ? conn === "checking"
+                ? "Checking for Roundtable Bridge…"
+                : "Roundtable Bridge isn’t connected"
+            : NAME[id] + " is signed out. Click to open it and sign in."
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.10.0")
-    const canSend = (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
+    const hasNew = newerOrSame(extVersion, "0.11.0")
+    const reachable = conn === "connected" || (isRemote && relayState === "open" && macOnline)
+    const canSend = reachable && filesPending === 0 && (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
     // send a sign of life every 20 seconds, so three quiet minutes means it was lost.
     // Older versions send none, so wait for their own 15-minute limit instead.
@@ -1211,13 +1430,21 @@ export default function Roundtable(props) {
             return
         }
         let alive = true
-        const check = () =>
-            request({ type: "sites" }).then((res) => {
-                if (!alive || !res || !res.ok || !Array.isArray(res.data)) return
-                const next = {}
-                res.data.forEach((s) => (next[s.id] = s.state))
-                setSiteState(next)
-            })
+        let checking = false
+        const check = () => {
+            if (checking) return
+            checking = true
+            request({ type: "sites" })
+                .then((res) => {
+                    if (!alive || !res || !res.ok || !Array.isArray(res.data)) return
+                    const next = {}
+                    res.data.forEach((s) => (next[s.id] = s.state))
+                    setSiteState(next)
+                })
+                .finally(() => {
+                    checking = false
+                })
+        }
         check()
         const timer = setInterval(check, 30000)
         const onFocus = () => check()
@@ -1228,10 +1455,23 @@ export default function Roundtable(props) {
             window.removeEventListener("focus", onFocus)
         }
     }, [conn, extVersion, request])
-    const openSite = (id) => portRef.current && portRef.current.postMessage({ type: "openSite", provider: id })
+    const openSite = (id) => {
+        try {
+            if (portRef.current) portRef.current.postMessage({ type: "openSite", provider: id })
+        } catch (e) {
+            portRef.current = null
+            connect()
+        }
+    }
     const addFiles = async (list) => {
         if (!list) return
+        if (isRemote) {
+            setFileNote("Files can only be sent from the computer that has the extension.")
+            return
+        }
         const incoming = Array.from(list)
+        setFilesPending((n) => n + 1)
+        try {
         const room = MAX_FILES - files.length
         const problems = []
         const added = []
@@ -1254,6 +1494,9 @@ export default function Roundtable(props) {
         if (incoming.length > room) problems.push("Up to " + MAX_FILES + " files per message.")
         setFileNote(problems.join(" "))
         if (added.length) setFiles((prev) => prev.concat(added).slice(0, MAX_FILES))
+        } finally {
+            setFilesPending((n) => Math.max(0, n - 1))
+        }
     }
     // ---------- Chats and projects ----------
     // Every conversation is a chat. A chat can sit inside a project, which adds a
@@ -1376,10 +1619,15 @@ export default function Roundtable(props) {
     // Saves files you attach in a GitHub project to uploads/.
     const uploadFiles = (proj, list) => {
         const day = dayStamp()
-        return list.map((f) => {
-            const path = "uploads/" + day + "-" + safeFileName(f.name)
+        return list.map((f, i) => {
+            const path = "uploads/" + day + "-" + Date.now().toString(36) + i + "-" + safeFileName(f.name)
             const b64 = dataUrlToBase64(f.data)
-            if (b64) queue(() => putFile(ghToken, proj.repo, path, b64, "Upload " + f.name).catch(() => {}))
+            if (b64)
+                queue(() =>
+                    putFile(ghToken, proj.repo, path, b64, "Upload " + f.name).catch((e) =>
+                        setFileNote("Couldn’t save " + f.name + " to the project repo: " + (e.message || e)),
+                    ),
+                )
             return path
         })
     }
@@ -1514,6 +1762,7 @@ export default function Roundtable(props) {
                     const res = await appendToRepo(ghToken, proj.repo, entry, newLog(proj.name, proj.brief))
                     text = res.text
                     sha = res.sha
+                    const failedFiles = []
                     for (const [i, m] of (r.media || []).entries()) {
                         const b64 = dataUrlToBase64(m.data)
                         if (!b64) continue
@@ -1521,8 +1770,11 @@ export default function Roundtable(props) {
                         try {
                             await putFile(ghToken, proj.repo, path, b64, "Made by " + NAME[t])
                             generated.push(path)
-                        } catch (e) {}
+                        } catch (e) {
+                            failedFiles.push(m.name || path)
+                        }
                     }
+                    if (failedFiles.length) throw new Error("The log was saved, but these files could not be saved to the repo: " + failedFiles.join(", "))
                 } else {
                     text = appendEntry(proj.log || newLog(proj.name, proj.brief), entry)
                 }
@@ -1530,7 +1782,7 @@ export default function Roundtable(props) {
                 updateResult(run.id, t, { logging: false, logged: true, generated })
                 if (proj.repo && ch) {
                     const latest = { ...run, results: { ...run.results, [t]: { ...r, generated } } }
-                    await saveTranscript(proj, ch, latest).catch(() => {})
+                    await saveTranscript(proj, ch, latest)
                 }
             } catch (e) {
                 updateResult(run.id, t, { logging: false, logError: e.message || String(e) })
@@ -1562,7 +1814,9 @@ export default function Roundtable(props) {
         })
     }, [runs, loaded])
 
+    const tokenCheckRef = useRef(0)
     const checkToken = async (tok) => {
+        const mine = ++tokenCheckRef.current
         if (!tok) {
             setGhLogin("")
             setGhNote("")
@@ -1571,9 +1825,11 @@ export default function Roundtable(props) {
         setGhNote("Checking…")
         try {
             const login = await whoAmI(tok)
+            if (tokenCheckRef.current !== mine) return
             setGhLogin(login)
             setGhNote("")
         } catch (e) {
+            if (tokenCheckRef.current !== mine) return
             setGhLogin("")
             setGhNote(e.message || String(e))
         }
@@ -1602,8 +1858,12 @@ export default function Roundtable(props) {
                 throw new Error("Add a GitHub token in Settings first, or choose “This browser only”.")
             if (newProj.repoMode === "new") {
                 repo = await makeRepo(name)
-                await putFile(ghToken, repo, "README.md", textToBase64(repoReadme(name, newProj.brief)), "Start the Roundtable project")
-                sha = await writeLog(ghToken, repo, log, "", "Start the Roundtable project log")
+                try {
+                    await putFile(ghToken, repo, "README.md", textToBase64(repoReadme(name, newProj.brief)), "Start the Roundtable project")
+                    sha = await writeLog(ghToken, repo, log, "", "Start the Roundtable project log")
+                } catch (e) {
+                    throw new Error("The repo " + repo + " was created, but setting it up failed: " + (e.message || e) + " You can point a project at that repo instead of making a new one.")
+                }
             } else if (newProj.repoMode === "existing") {
                 repo = parseRepo(newProj.existing)
                 if (!repo) throw new Error("Write the repository as owner/name, for example " + (ghLogin || "you") + "/my-app.")
@@ -1611,7 +1871,7 @@ export default function Roundtable(props) {
                 if (cur.text) {
                     log = cur.text
                     sha = cur.sha
-                } else sha = await writeLog(ghToken, repo, log, "", "Start the Roundtable project log")
+                } else sha = await writeLog(ghToken, repo, log, cur.sha || "", "Start the Roundtable project log")
             }
             const proj = { id: newId(), name, brief: newProj.brief.trim(), repo, log, sha, createdAt: Date.now() }
             setProjectsNow((ps) => [proj].concat(ps))
@@ -1663,8 +1923,14 @@ export default function Roundtable(props) {
     const canReadConnectors = conn === "connected" && newerOrSame(extVersion, "0.5.0")
     const checkConnectors = async (p) => {
         setConnBusy((b) => ({ ...b, [p]: true }))
-        const res = await request({ type: "listConnectors", provider: p })
-        setConnBusy((b) => ({ ...b, [p]: false }))
+        let res
+        try {
+            res = await request({ type: "listConnectors", provider: p })
+        } catch (e) {
+            res = { ok: false, error: e.message || String(e) }
+        } finally {
+            setConnBusy((b) => ({ ...b, [p]: false }))
+        }
         setConnectors((c) => {
             if (res && res.ok) {
                 const items = (Array.isArray(res.data && res.data.items) ? res.data.items : []).slice(0, 80).map((i) => ({
@@ -1731,7 +1997,7 @@ export default function Roundtable(props) {
         flexDirection: "column",
         gap: 14,
         boxShadow: C.shadowLg,
-        zIndex: 5,
+        zIndex: 12,
         boxSizing: "border-box",
     })
     const helpText = { color: C.muted, fontSize: 12, lineHeight: 1.5 }
@@ -1771,8 +2037,18 @@ export default function Roundtable(props) {
                         color: text ? C.text : C.faint,
                     }}
                 >
-                    {text || (r.status === "error" ? r.error : "…")}
+                    {text ||
+                        (r.status === "error"
+                            ? r.error || "Didn’t finish."
+                            : r.status === "done"
+                              ? r.media && r.media.length
+                                  ? ""
+                                  : "The reply came back empty. Open the chat on " + NAME[t] + " to check."
+                              : "…")}
                 </div>
+                {text && r.status === "error" && r.error && (
+                    <div style={{ padding: "0 16px 8px", fontSize: 12, color: C.red }}>{r.error}</div>
+                )}
                 {r.media && r.media.length > 0 && <MediaList media={r.media} chatUrl={link} onOpen={setViewing} />}
                 {(!r.media || !r.media.some((m) => m.data)) &&
                     Array.isArray(r.generated) &&
@@ -1873,7 +2149,7 @@ export default function Roundtable(props) {
                         {!!text && r.status === "done" && (
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: "auto" }}>
                                 <span style={{ fontSize: 12, color: C.faint, marginRight: 4 }}>Review with</span>
-                                {PROVIDERS.filter((p) => p.id !== t && !offline(p.id)).map((p) => (
+                                {(reachable ? PROVIDERS.filter((p) => p.id !== t && !offline(p.id)) : []).map((p) => (
                                     <button
                                         key={p.id}
                                         className="airt-btn airt-icon"
@@ -1896,7 +2172,9 @@ export default function Roundtable(props) {
     // A message and its answers. Several answers show as tabs, one per AI.
     const renderRun = (run) => {
         const active = run.targets.indexOf(tabFor[run.id]) >= 0 ? tabFor[run.id] : run.targets[0]
-        const others = PROVIDERS.filter((p) => run.targets.indexOf(p.id) < 0 && !!allowedModels(run.mode || "chat", p.id) && !offline(p.id))
+        const others = reachable
+            ? PROVIDERS.filter((p) => run.targets.indexOf(p.id) < 0 && !!allowedModels(run.mode || "chat", p.id) && !offline(p.id))
+            : []
         const canAsk = !(run.files && run.files.length) && others.length > 0
         const many = run.targets.length > 1
         const label = [run.mode && run.mode !== "chat" ? (MODES.find((m) => m.id === run.mode) || { label: "" }).label : ""]
@@ -2089,6 +2367,25 @@ export default function Roundtable(props) {
         const meta = document.querySelector("meta[name=theme-color]")
         if (meta) meta.setAttribute("content", bg)
     }, [theme])
+    useEffect(() => {
+        const prevent = (e) => {
+            if (e.dataTransfer && Array.from(e.dataTransfer.types || []).indexOf("Files") >= 0) e.preventDefault()
+        }
+        const onKey = (e) => {
+            if (e.key === "Escape") {
+                setSheet("")
+                setShowSettings(false)
+            }
+        }
+        window.addEventListener("dragover", prevent)
+        window.addEventListener("drop", prevent)
+        window.addEventListener("keydown", onKey)
+        return () => {
+            window.removeEventListener("dragover", prevent)
+            window.removeEventListener("drop", prevent)
+            window.removeEventListener("keydown", onKey)
+        }
+    }, [])
     // Cmd+B on a Mac, Ctrl+B elsewhere, shows or hides the side list.
     useEffect(() => {
         const onKey = (e) => {
@@ -2154,6 +2451,7 @@ export default function Roundtable(props) {
                                 e.stopPropagation()
                                 removeChat(c)
                             }}
+                            onKeyDown={(e) => e.stopPropagation()}
                             style={{ ...smallBtn, padding: "2px 7px", color: C.red, borderColor: "rgba(255,107,91,.4)" }}
                         >
                             Delete
@@ -2165,6 +2463,7 @@ export default function Roundtable(props) {
                                 e.stopPropagation()
                                 setConfirmRemove("chat:" + c.id)
                             }}
+                            onKeyDown={(e) => e.stopPropagation()}
                             aria-label={"Delete chat " + c.title}
                             title="Delete chat"
                             style={{
@@ -2291,6 +2590,7 @@ export default function Roundtable(props) {
                         className="airt-btn"
                         onClick={() => {
                             setShowSettings(false)
+                            setNavOpen(false)
                             setSheet((v) => (v === "projects" ? "" : "projects"))
                         }}
                         style={{
@@ -2309,7 +2609,10 @@ export default function Roundtable(props) {
                 {projects.length === 0 && (
                     <button
                         className="airt-btn"
-                        onClick={() => setSheet("projects")}
+                        onClick={() => {
+                            setNavOpen(false)
+                            setSheet("projects")
+                        }}
                         style={{ ...smallBtn, margin: "2px 8px", justifyContent: "center" }}
                     >
                         + New project
@@ -2800,8 +3103,10 @@ export default function Roundtable(props) {
                 : null
 
     const connLabel = isRemote
-        ? relayState !== "open"
-            ? "Connecting to your Mac…"
+        ? relayState === "error"
+            ? "Relay settings problem"
+            : relayState !== "open"
+              ? "Connecting to your Mac…"
             : macOnline
               ? "Via your Mac"
               : "Mac offline"
@@ -2835,7 +3140,7 @@ export default function Roundtable(props) {
                 position: "relative",
                 width: "100%",
                 height: "100%",
-                minHeight: 560,
+                minHeight: "min(560px, 100%)",
                 display: "flex",
                 flexDirection: "column",
                 background: C.bg,
@@ -2896,7 +3201,7 @@ export default function Roundtable(props) {
                     ".airt-tip{position:absolute;left:0;top:calc(100% + 8px);white-space:nowrap;font-size:12px;font-weight:500;color:var(--rt-text);background:var(--rt-surface);border:0;border-radius:10px;box-shadow:var(--rt-shadow-lg);padding:6px 9px;opacity:0;pointer-events:none;transition:opacity .15s ease .25s;z-index:20}" +
                     ".airt-logo-btn:hover .airt-tip,.airt-logo-btn:focus-visible .airt-tip{opacity:1}" +
                     "@media (prefers-reduced-motion: reduce){.rt-morph circle{transition:none}}" +
-                    ".airt-row:hover{background:var(--rt-raised) !important}.airt-row:hover .airt-x{opacity:1 !important}" +
+                    ".airt-row:hover{background:var(--rt-raised) !important}.airt-row:hover .airt-x,.airt-row:focus-within .airt-x{opacity:1 !important}" +
                     ".airt-btn:focus-visible,.airt-row:focus-visible,button:focus-visible{outline:2px solid #9F90FF;outline-offset:2px}" +
                     ".airt-scroll::-webkit-scrollbar{width:10px}.airt-scroll::-webkit-scrollbar-thumb{background:var(--rt-line);border-radius:10px;border:3px solid var(--rt-bg)}" +
                     ".airt-select{appearance:none;-webkit-appearance:none;background-color:var(--rt-chip);color:var(--rt-text);border:1px solid transparent;border-radius:999px;padding:4px 22px 4px 10px;font:inherit;font-size:12px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,var(--rt-muted) 50%),linear-gradient(135deg,var(--rt-muted) 50%,transparent 50%);background-position:calc(100% - 11px) 50%,calc(100% - 7px) 50%;background-size:4px 4px;background-repeat:no-repeat}.airt-select option{background:var(--rt-surface);color:var(--rt-text)}" +
@@ -3116,7 +3421,7 @@ export default function Roundtable(props) {
                                 gap: 6,
                             }}
                         >
-                            {(files.length > 0 || !!fileNote || (conn === "connected" && !!extVersion && !hasNew)) && (
+                            {(files.length > 0 || !!fileNote || !!storeNote || (conn === "connected" && !!extVersion && !hasNew)) && (
                                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "2px 4px" }}>
                                     {files.map((f, i) => (
                                         <Chip
@@ -3127,11 +3432,12 @@ export default function Roundtable(props) {
                                         />
                                     ))}
                                     {fileNote && <span style={{ fontSize: 12, color: C.amber }}>{fileNote}</span>}
+                                    {storeNote && <span style={{ fontSize: 12, color: C.amber }}>{storeNote}</span>}
                                     {conn === "connected" && !!extVersion && !hasNew && (
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.10.0 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.11.0 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
@@ -3154,11 +3460,21 @@ export default function Roundtable(props) {
                                     }
                                 }}
                                 placeholder={
-                                    activeTargets.length
-                                        ? MODE_ASK[mode] + activeTargets.map((t) => NAME[t]).join(", ") + "…"
-                                        : mode === "chat"
-                                          ? "Pick at least one AI below"
-                                          : "Pick at least one AI that can do " + MODE_WORD[mode]
+                                    filesPending > 0
+                                        ? "Reading your files…"
+                                        : !reachable
+                                          ? isRemote
+                                              ? relayState === "error"
+                                                  ? "Relay settings problem — check Settings"
+                                                  : "Waiting for your Mac…"
+                                              : conn === "checking"
+                                                ? "Checking for Roundtable Bridge…"
+                                                : "Roundtable Bridge isn’t connected"
+                                          : activeTargets.length
+                                            ? MODE_ASK[mode] + activeTargets.map((t) => NAME[t]).join(", ") + "…"
+                                            : mode === "chat"
+                                              ? "Pick at least one AI below"
+                                              : "Pick at least one AI that can do " + MODE_WORD[mode]
                                 }
                                 rows={narrow ? 2 : 2}
                                 style={{
@@ -3357,7 +3673,7 @@ export default function Roundtable(props) {
                         flexDirection: "column",
                         gap: 16,
                         boxShadow: C.shadowLg,
-                        zIndex: 5,
+                        zIndex: 12,
                     }}
                     className="airt-scroll"
                 >
@@ -3516,11 +3832,13 @@ export default function Roundtable(props) {
                             >
                                 {relayState === "open"
                                     ? "Relay on"
-                                    : relayState === "connecting"
-                                      ? "Connecting…"
-                                      : relayReady
-                                        ? "Not connected"
-                                        : "Off"}
+                                    : relayState === "error"
+                                      ? "Couldn’t join — check the URL, key and passphrase match on both"
+                                      : relayState === "connecting"
+                                        ? "Connecting…"
+                                        : relayReady
+                                          ? "Not connected"
+                                          : "Off"}
                             </span>
                         </div>
                     </div>
@@ -3537,13 +3855,9 @@ export default function Roundtable(props) {
                                 key={p.id}
                                 className="airt-btn"
                                 style={smallBtn}
-                                onClick={() =>
-                                    portRef.current &&
-                                    portRef.current.postMessage({
-                                        type: "openSite",
-                                        provider: p.id,
-                                    })
-                                }
+                                disabled={conn !== "connected"}
+                                title={conn === "connected" ? "" : "Needs Roundtable Bridge on this computer"}
+                                onClick={() => openSite(p.id)}
                             >
                                 {"Open "}
                                 {p.name}
@@ -3568,9 +3882,31 @@ export default function Roundtable(props) {
                         >
                             Saved in this browser only
                         </span>
-                        <button className="airt-btn" style={smallBtn} onClick={() => setRuns([])}>
-                            Clear history
-                        </button>
+                        {confirmRemove === "history" ? (
+                            <span style={{ display: "inline-flex", gap: 6 }}>
+                                <button
+                                    className="airt-btn"
+                                    style={{ ...smallBtn, color: C.red }}
+                                    onClick={() => {
+                                        setRuns([])
+                                        setChatsNow(() => [])
+                                        setActiveChat("")
+                                        setTabFor({})
+                                        fileDataRef.current = {}
+                                        setConfirmRemove("")
+                                    }}
+                                >
+                                    Delete all chats?
+                                </button>
+                                <button className="airt-btn" style={smallBtn} onClick={() => setConfirmRemove("")}>
+                                    Keep
+                                </button>
+                            </span>
+                        ) : (
+                            <button className="airt-btn" style={smallBtn} onClick={() => setConfirmRemove("history")}>
+                                Clear history
+                            </button>
+                        )}
                     </div>
                 </div>
             )}

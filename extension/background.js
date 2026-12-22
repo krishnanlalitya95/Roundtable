@@ -10,13 +10,15 @@ const DEFAULT_ORIGINS = ["https://impartial-frictionless-502157.framer.app", "ht
 
 async function allowedOrigins() {
   const { allowedOrigins = DEFAULT_ORIGINS } = await chrome.storage.sync.get("allowedOrigins");
-  return allowedOrigins.map((o) => o.trim().replace(/\/+$/, "")).filter(Boolean);
+  if (!Array.isArray(allowedOrigins)) return DEFAULT_ORIGINS.slice();
+  return allowedOrigins.filter((o) => typeof o === "string").map((o) => o.trim().replace(/\/+$/, "")).filter(Boolean);
 }
 
 async function isAllowed(origin) {
   const list = await allowedOrigins();
-  // Framer's editor preview is always allowed so you can test while designing.
-  if (/^https:\/\/([a-z0-9-]+\.)*framercanvas\.com$/.test(origin) || origin === "https://framer.com") return true;
+  // Framer editor previews are NOT always allowed: any Framer page could then
+  // drive your signed-in AI accounts. A preview origin goes through the same
+  // blocked -> "Allow and reload" flow as any other address, once.
   // Your published Roundtable addresses are always allowed, even if the saved list leaves them out.
   if (DEFAULT_ORIGINS.includes(origin)) return true;
   // Any other address has to be added in the extension's settings first.
@@ -39,14 +41,37 @@ function waitForComplete(tabId, timeoutMs = 30000) {
   });
 }
 
+function quickPing(tabId) {
+  return Promise.race([
+    chrome.tabs.sendMessage(tabId, { type: "ping" }).catch(() => null),
+    new Promise((r) => setTimeout(() => r(null), 1500)),
+  ]);
+}
+
 async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
   const p = AIRT_PROVIDERS[providerId];
-  const home = homeUrl && homeUrl.startsWith("https://" + p.host) ? homeUrl : p.home;
+  const home = homeUrl && sameSite(homeUrl, providerId) ? homeUrl : p.home;
   // A Roundtable project carries on in the same chat on each site when it can.
   const resume = !newChat && chatUrl && sameSite(chatUrl, providerId) ? chatUrl : "";
   const found = await chrome.tabs.query({ url: `https://${p.host}/*` });
-  // Prefer a tab that's loaded; Chrome unloads tabs it hasn't used in a while.
-  let tab = found.find((t) => !t.discarded && t.status !== "unloaded") || found[0];
+  // Prefer a loaded tab that is signed in with a chat box: the first tab may be
+  // a login/settings page while a usable chat sits in another tab.
+  const awake = found.filter((t) => !t.discarded && t.status !== "unloaded");
+  let tab = resume ? awake.find((t) => stripUrl(t.url) === stripUrl(resume)) : null;
+  let chosenPing = null;
+  if (!tab && awake.length > 1) {
+    const pings = await Promise.all(awake.map((t) => quickPing(t.id)));
+    const rank = (r) => (r && r.ok && r.signedIn && r.hasInput ? 3 : r && r.ok && r.signedIn ? 2 : r && r.ok ? 1 : 0);
+    let best = -1;
+    awake.forEach((t, i) => {
+      if (rank(pings[i]) > best) {
+        best = rank(pings[i]);
+        tab = t;
+        chosenPing = pings[i];
+      }
+    });
+  }
+  if (!tab) tab = awake[0] || found[0];
   if (tab && (tab.discarded || tab.status === "unloaded") && !newChat && !resume) {
     await chrome.tabs.reload(tab.id).catch(() => {});
     await sleep(500);
@@ -54,17 +79,32 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
     await sleep(2000);
     return tab.id;
   }
+  let target = "";
   if (!tab) {
-    tab = await chrome.tabs.create({ url: resume || home, active: false });
+    target = resume || home;
+    tab = await chrome.tabs.create({ url: target, active: false });
   } else if (newChat) {
+    target = home;
     await chrome.tabs.update(tab.id, { url: home });
   } else if (resume && stripUrl(tab.url) !== stripUrl(resume)) {
+    target = resume;
     await chrome.tabs.update(tab.id, { url: resume });
+  } else if (chosenPing && chosenPing.ok && chosenPing.signedIn && !chosenPing.hasInput) {
+    // Signed in but no chat box here (settings, connectors…): go home.
+    target = home;
+    await chrome.tabs.update(tab.id, { url: home });
   } else {
     return tab.id;
   }
   await sleep(500);
   await waitForComplete(tab.id);
+  // SPAs may not flip tab status while swapping views: wait until the address
+  // is the one we asked for, so we never type into the previous conversation.
+  for (let i = 0; i < 20; i++) {
+    const now = await chrome.tabs.get(tab.id).catch(() => null);
+    if (!now || stripUrl(now.url) === stripUrl(target)) break;
+    await sleep(250);
+  }
   await sleep(2000); // let the app finish loading
   return tab.id;
 }
@@ -151,36 +191,110 @@ const MAX_TOTAL_CHARS = 60 * 1024 * 1024;
 
 // Files arrive from the Roundtable page as data URLs. Keep only well-formed ones.
 function cleanFiles(list) {
-  if (!Array.isArray(list)) return [];
+  if (!Array.isArray(list)) return { files: [], dropped: 0 };
   const out = [];
   let total = 0;
+  let dropped = Math.max(0, list.length - MAX_FILES);
   for (const f of list.slice(0, MAX_FILES)) {
-    if (!f || typeof f.data !== "string" || !f.data.startsWith("data:")) continue;
-    if (f.data.length > MAX_FILE_CHARS) continue;
+    if (!f || typeof f.data !== "string" || !f.data.startsWith("data:") || f.data.length > MAX_FILE_CHARS) {
+      dropped += 1;
+      continue;
+    }
     total += f.data.length;
-    if (total > MAX_TOTAL_CHARS) break;
+    if (total > MAX_TOTAL_CHARS) {
+      dropped += 1;
+      continue;
+    }
     out.push({
       name: String(f.name || "file").slice(0, 200),
       type: String(f.type || "").slice(0, 100),
       data: f.data,
     });
   }
-  return out;
+  return { files: out, dropped };
 }
 
-async function runTarget(port, jobId, prompt, target, files) {
-  const { provider } = target;
-  if (!AIRT_PROVIDERS[provider]) return;
+// One run per AI at a time. A second send to the same AI waits its turn
+// instead of navigating the tab away from the answer still being written.
+const providerQueues = new Map();
+function queueRun(port, jobId, prompt, target, files, dropped) {
+  const provider = target && target.provider;
+  if (!AIRT_PROVIDERS[provider]) {
+    if (provider) send(port, { type: "error", jobId, provider, error: "Unknown AI." });
+    finishJobTarget(jobId, provider);
+    return;
+  }
+  const prev = providerQueues.get(provider) || Promise.resolve();
+  // While waiting its turn, keep the card's watchdog fed: it is queued, not lost.
+  const beat = setInterval(() => send(port, { type: "progress", jobId, provider, beat: true }), 20000);
+  const next = prev
+    .then(() => {
+      clearInterval(beat);
+      return runTarget(port, jobId, prompt, target, files, dropped);
+    })
+    .catch(() => clearInterval(beat));
+  providerQueues.set(provider, next);
+}
+
+function finishJobTarget(jobId, provider) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+  job.left.delete(provider);
+  if (!job.left.size) jobs.delete(jobId);
+}
+
+async function runTarget(port, jobId, prompt, target, files, dropped) {
+  const { provider } = target || {};
+  if (!AIRT_PROVIDERS[provider]) {
+    finishJobTarget(jobId, provider);
+    return;
+  }
   const mode = MODES.includes(target.mode) ? target.mode : "chat";
   try {
-    send(port, { type: "progress", jobId, provider, status: "opening", text: "" });
+    send(port, {
+      type: "progress",
+      jobId,
+      provider,
+      status: "opening",
+      text: "",
+      warning: dropped ? dropped + " file" + (dropped > 1 ? "s were" : " was") + " too large to send and left out." : undefined,
+    });
     // A new chat for files and generation modes, so tool and attachment state starts clean.
     const tabId = await ensureTab(provider, { ...target, newChat: target.newChat || mode !== "chat" || files.length > 0 });
     keepTab(tabId);
     await ensureContentScript(tabId);
     await chrome.tabs.sendMessage(tabId, { type: "run", jobId, prompt, model: target.model || "Auto", mode, files });
+    // The answer itself arrives later via onMessage; the queue slot is held
+    // until then by queueRun's caller chain below.
+    await waitJobDone(jobId, provider);
   } catch (e) {
     send(port, { type: "error", jobId, provider, error: e.message || String(e) });
+    finishJobTarget(jobId, provider);
+  }
+}
+
+// Resolves when this target reports done/error (see onMessage), or after a
+// generous cap so a lost answer can't block the AI forever.
+const jobWaiters = new Map();
+function waitJobDone(jobId, provider) {
+  return new Promise((resolve) => {
+    const key = jobId + ":" + provider;
+    const timer = setTimeout(() => {
+      jobWaiters.delete(key);
+      resolve();
+    }, 25 * 60 * 1000);
+    jobWaiters.set(key, () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+function releaseJobWaiter(jobId, provider) {
+  const key = jobId + ":" + provider;
+  const done = jobWaiters.get(key);
+  if (done) {
+    jobWaiters.delete(key);
+    done();
   }
 }
 
@@ -265,6 +379,8 @@ async function fetchMedia(url) {
   if (!mediaHostAllowed(url)) return { error: "Not an allowed address." };
   const res = await fetch(url, { credentials: "include" });
   if (!res.ok) return { error: "HTTP " + res.status };
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > 40 * 1024 * 1024) return { error: "Too large." };
   const blob = await res.blob();
   if (blob.size > (/^video\//.test(blob.type) ? 40 : 12) * 1024 * 1024) return { error: "Too large." };
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -288,15 +404,18 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites", "beat", "check", "ping"] });
       holdAiTabs();
     } else if (msg.type === "run" && msg.jobId && typeof msg.prompt === "string") {
-      jobs.set(msg.jobId, port);
-      const files = cleanFiles(msg.files);
-      for (const target of msg.targets || []) runTarget(port, msg.jobId, msg.prompt, target, files);
+      const targets = Array.isArray(msg.targets) ? msg.targets : [];
+      jobs.set(msg.jobId, { port, left: new Set(targets.map((t) => t && t.provider).filter(Boolean)) });
+      const { files, dropped } = cleanFiles(msg.files);
+      for (const target of targets) queueRun(port, msg.jobId, msg.prompt, target, files, dropped);
     } else if (msg.type === "listConnectors" && msg.reqId) {
       answerConnectors(port, msg);
     } else if ((msg.type === "listChats" || msg.type === "readChat") && msg.reqId) {
       answerHistory(port, msg);
     } else if (msg.type === "openSite" && AIRT_PROVIDERS[msg.provider]) {
-      ensureTab(msg.provider, { newChat: false }).then((id) => chrome.tabs.update(id, { active: true }));
+      ensureTab(msg.provider, { newChat: false })
+        .then((id) => chrome.tabs.update(id, { active: true }))
+        .catch(() => {});
     } else if (msg.type === "sites" && msg.reqId) {
       // Which AIs are signed in, for greying out the ones that aren't.
       Promise.all(Object.keys(AIRT_PROVIDERS).map(siteStatus)).then(
@@ -306,7 +425,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
     }
   });
   port.onDisconnect.addListener(() => {
-    for (const [id, p] of jobs) if (p === port) jobs.delete(id);
+    for (const [id, job] of jobs) if (job.port === port) jobs.delete(id);
     pages.delete(port);
     updateBadge();
   });
@@ -351,8 +470,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     fetchMedia(msg.url).then(sendResponse, (e) => sendResponse({ error: e.message || String(e) }));
     return true;
   }
-  const port = jobs.get(msg.jobId);
+  const job = jobs.get(msg.jobId);
+  const port = job && job.port;
   if (port) send(port, msg);
+  if (msg.type === "done" || msg.type === "error") {
+    releaseJobWaiter(msg.jobId, msg.provider);
+    finishJobTarget(msg.jobId, msg.provider);
+  }
   // If Chrome restarted this worker mid-answer, the job list is gone: tell every
   // open Roundtable page, and the one that asked will pick it up.
   else if (msg.jobId) for (const p of pages.keys()) send(p, msg);
@@ -408,17 +532,23 @@ async function siteStatus(id) {
   // A tab Chrome put to sleep isn't gone: Roundtable wakes it when you ask.
   const awake = tabs.filter((t) => !t.discarded && t.status !== "unloaded");
   if (!awake.length) return { id, name: p.name, home: p.home, tabId: tabs[0].id, state: "asleep" };
-  const ask = (t) =>
-    Promise.race([chrome.tabs.sendMessage(t.id, { type: "ping" }).catch(() => null), new Promise((r) => setTimeout(() => r(null), 2500))]);
-  for (const t of awake) {
+  const ask = async (t) => {
     keepTab(t.id);
-    let res = await ask(t);
+    let res = await quickPing(t.id);
     if (!res) {
       // No helper script answering (the tab was open before an update): put it in and ask again.
       await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["inject.js"] }).catch(() => {});
-      res = await ask(t);
+      res = await quickPing(t.id);
     }
-    if (res && res.ok) return { id, name: p.name, home: p.home, tabId: t.id, state: res.signedIn ? "ready" : "signin" };
+    return { tab: t, res };
+  };
+  const answers = await Promise.all(awake.map(ask));
+  const rank = (a) => (a.res && a.res.ok && a.res.signedIn && a.res.hasInput ? 3 : a.res && a.res.ok && a.res.signedIn ? 2 : a.res && a.res.ok ? 1 : 0);
+  answers.sort((a, b) => rank(b) - rank(a));
+  const best = answers[0];
+  if (best && best.res && best.res.ok) {
+    const state = !best.res.signedIn ? "signin" : best.res.hasInput ? "ready" : "unknown";
+    return { id, name: p.name, home: p.home, tabId: best.tab.id, state };
   }
   // Tab is open but the helper script isn't answering yet (opened before install,
   // still loading, or the tab is asleep).
@@ -442,6 +572,7 @@ function catchDownloadsInPage(on) {
     const send = async (a) => {
       try {
         const res = await fetch(a.href, { credentials: "include" });
+        if (Number(res.headers.get("content-length") || 0) > 40 * 1024 * 1024) throw new Error("too large");
         const blob = await res.blob();
         if (blob.size > 40 * 1024 * 1024) throw new Error("too large");
         const data = await new Promise((ok, bad) => {
@@ -455,7 +586,11 @@ function catchDownloadsInPage(on) {
         w.postMessage({ __roundtableFile: true, name: a.download || "", error: String(e && e.message) }, location.origin);
       }
     };
-    const wants = (a) => w.__rtCatch.on && a && a.href && (a.hasAttribute("download") || /^blob:/.test(a.href));
+    const wants = (a) =>
+      w.__rtCatch.on &&
+      a &&
+      a.href &&
+      (a.hasAttribute("download") || /^blob:/.test(a.href) || /\.(pdf|zip|docx?|xlsx?|pptx?|csv|mp4|mov|webm|gif|png|jpe?g|webp)(\?|$)/i.test(a.href));
     HTMLAnchorElement.prototype.click = function () {
       if (wants(this)) return void send(this);
       return origClick.call(this);
@@ -471,9 +606,13 @@ function catchDownloadsInPage(on) {
       },
       true,
     );
-    w.__rtCatch = { on: false };
+    w.__rtCatch = { on: false, timer: null };
   }
   w.__rtCatch.on = on;
+  // Never stay armed: if the collector died mid-way, downloads in this tab
+  // must go back to behaving normally on their own.
+  clearTimeout(w.__rtCatch.timer);
+  if (on) w.__rtCatch.timer = setTimeout(() => (w.__rtCatch.on = false), 30000);
 }
 
 async function handlePopup(msg) {
@@ -514,7 +653,7 @@ async function handlePopup(msg) {
   if (msg.type === "saveOrigins" && Array.isArray(msg.origins)) {
     const list = msg.origins.map(originOf).filter((o) => /^https:\/\//.test(o));
     await chrome.storage.sync.set({ allowedOrigins: list });
-    return { ok: true, saved: list };
+    return { ok: true, saved: list, dropped: msg.origins.length - list.length };
   }
   if (msg.type === "focusTab" && typeof msg.tabId === "number") {
     const t = await chrome.tabs.update(msg.tabId, { active: true });
@@ -532,10 +671,16 @@ async function handlePopup(msg) {
   }
   if (msg.type === "checkSite" && AIRT_PROVIDERS[msg.provider]) {
     // Opens the AI's own page in a background tab if none is open, then looks.
+    const p = AIRT_PROVIDERS[msg.provider];
+    const before = await chrome.tabs.query({ url: `https://${p.host}/*` });
     const id = await ensureTab(msg.provider, { newChat: false });
-    await ensureContentScript(id);
-    const res = await chrome.tabs.sendMessage(id, { type: "check" });
-    return res || { ok: false, error: "The page didn’t answer." };
+    try {
+      await ensureContentScript(id);
+      const res = await chrome.tabs.sendMessage(id, { type: "check" });
+      return res || { ok: false, error: "The page didn’t answer." };
+    } finally {
+      if (!before.some((t) => t.id === id)) chrome.tabs.remove(id).catch(() => {});
+    }
   }
   if (msg.type === "openRoundtable") {
     const { home } = await handlePopup({ type: "status" });

@@ -143,15 +143,26 @@ export function splitLogLine(reply) {
 // ---------- GitHub ----------
 
 async function gh(token, path, opts = {}) {
-    const res = await fetch("https://api.github.com" + path, {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 30000) : null
+    let res
+    try {
+        res = await fetch("https://api.github.com" + path, {
+            signal: ctrl ? ctrl.signal : undefined,
         ...opts,
         headers: {
             Accept: "application/vnd.github+json",
             Authorization: "Bearer " + token,
             "X-GitHub-Api-Version": "2022-11-28",
             ...(opts.body ? { "Content-Type": "application/json" } : {}),
-        },
-    })
+            },
+        })
+    } catch (e) {
+        if (e && e.name === "AbortError") throw new Error("GitHub took too long to answer. Try again.")
+        throw e
+    } finally {
+        if (timer) clearTimeout(timer)
+    }
     let data = null
     try {
         data = await res.json()
@@ -304,7 +315,7 @@ function extFor(media) {
 export function generatedPath(provider, media, at, i) {
     const base = safeFileName((media.name || "").replace(/\.[a-z0-9]+$/i, "")) || provider.toLowerCase() + "-" + (i + 1)
     const ext = /\.[a-z0-9]{2,4}$/i.test(media.name || "") ? (media.name.match(/\.[a-z0-9]{2,4}$/i) || [""])[0] : extFor(media)
-    return "generated/" + dayStamp(at) + "-" + provider.toLowerCase() + "-" + base + ext
+    return "generated/" + dayStamp(at) + "-" + provider.toLowerCase() + "-" + base + "-" + (at || Date.now()).toString(36) + i + ext
 }
 
 // Creates or replaces one file. content64 is the file's bytes in base64.
@@ -348,9 +359,20 @@ export function chatTranscript({ project, title, startedAt, runs }) {
 
 // One file from the project's repo as a data address, for opening it in Roundtable.
 export async function readRepoFile(token, fullName, path, type) {
-    const res = await fetch("https://api.github.com/repos/" + fullName + "/contents/" + path.split("/").map(encodeURIComponent).join("/"), {
-        headers: { Accept: "application/vnd.github.raw", Authorization: "Bearer " + token, "X-GitHub-Api-Version": "2022-11-28" },
-    })
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 60000) : null
+    let res
+    try {
+        res = await fetch("https://api.github.com/repos/" + fullName + "/contents/" + path.split("/").map(encodeURIComponent).join("/"), {
+            headers: { Accept: "application/vnd.github.raw", Authorization: "Bearer " + token, "X-GitHub-Api-Version": "2022-11-28" },
+            signal: ctrl ? ctrl.signal : undefined,
+        })
+    } catch (e) {
+        if (e && e.name === "AbortError") throw new Error("GitHub took too long to send the file. Try again.")
+        throw e
+    } finally {
+        if (timer) clearTimeout(timer)
+    }
     if (!res.ok)
         throw new Error(
             res.status === 404 ? "That file isn’t in the project’s repo any more." : "GitHub didn’t send the file (" + res.status + ").",

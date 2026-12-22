@@ -41,7 +41,7 @@ const AIRT_PROVIDERS = {
     ],
     tools: { image: ["Create image"], build: ["Canvas"] },
     // Once a tool is on, the composer shows it as a chip with a remove button.
-    toolOn: { image: ["button[aria-label='Remove Create image']", "button[aria-label^='Remove'][aria-label*='image' i]"] },
+    toolOn: { image: ["button[aria-label='Remove Create image']", "button[aria-label^='Remove'][aria-label*='image' i]"], build: ["button[aria-label^='Remove Canvas']"] },
     // Tool chips that change what kind of answer comes back, and the Roundtable mode each one
     // belongs to. Before every send, any that don't match the mode are switched off.
     // Files ChatGPT made show as cards with a Download button (checked Dec 21: PDF, CSV,
@@ -138,7 +138,7 @@ const AIRT_PROVIDERS = {
     // Dec 21: "Upload & tools" opens a menu with Create image, Create video and more.
     toolsButton: ["button[aria-label='Upload & tools']", "toolbox-drawer button", "button[aria-label*='Tools' i]", "button[data-test-id*='toolbox' i]"],
     tools: { image: ["Create image"], video: ["Create video"], gif: ["Create video"], build: ["Canvas"] },
-    toolOn: { image: ["button[aria-label='Deselect Images']"], video: ["button[aria-label='Deselect Videos']"], gif: ["button[aria-label='Deselect Videos']"] },
+    toolOn: { image: ["button[aria-label='Deselect Images']"], video: ["button[aria-label='Deselect Videos']"], gif: ["button[aria-label='Deselect Videos']"], build: ["button[aria-label='Deselect Canvas']"] },
     toolChips: [
       { sel: "button[aria-label='Deselect Images']", modes: ["image"] },
       { sel: "button[aria-label='Deselect Videos']", modes: ["video", "gif"] },
@@ -214,6 +214,7 @@ const AIRT_PROVIDERS = {
       scroll: ["nav", "aside"]
     },
     turns: [
+      { sel: "[data-message-role]", roleAttr: "data-message-role" },
       { sel: "[data-message-author-role]", roleAttr: "data-message-author-role" },
       { sel: "[data-role]", roleAttr: "data-role" }
     ]
@@ -224,7 +225,7 @@ const AIRT_MENU_ITEMS = ["[role='menuitemradio']", "[role='menuitemcheckbox']", 
 
 // Where generated pictures and files may be stored, so the extension can copy
 // them into Roundtable.
-const AIRT_MEDIA_HOSTS = [/\.googleusercontent\.com$/, /\.oaiusercontent\.com$/, /^chatgpt\.com$/, /\.fbcdn\.net$/, /^muse\.ai$/, /\.muse\.ai$/, /^claude\.ai$/];
+const AIRT_MEDIA_HOSTS = [/\.googleusercontent\.com$/, /\.oaiusercontent\.com$/, /^chatgpt\.com$/, /\.chatgpt\.com$/, /\.fbcdn\.net$/, /^muse\.ai$/, /\.muse\.ai$/, /^claude\.ai$/, /\.claude\.ai$/];
 
 function airtProviderForHost(host) {
   for (const [id, p] of Object.entries(AIRT_PROVIDERS)) {

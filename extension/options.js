@@ -5,8 +5,11 @@ const $ = (id) => document.getElementById(id);
 
 if (new URLSearchParams(location.search).get("page") === "1" || window.innerWidth > 500) document.body.classList.add("page");
 
-function ask(msg) {
-  return chrome.runtime.sendMessage(msg).catch((e) => ({ error: e.message || String(e) }));
+function ask(msg, timeoutMs = 30000) {
+  return Promise.race([
+    chrome.runtime.sendMessage(msg).catch((e) => ({ error: e.message || String(e) })),
+    new Promise((r) => setTimeout(() => r({ error: "The extension took too long to answer." }), timeoutMs)),
+  ]);
 }
 
 function host(origin) {
@@ -50,7 +53,8 @@ function code(text) {
 const SITE_STATE = {
   ready: { text: "Signed in", cls: "ready", action: "Show" },
   signin: { text: "Signed out", cls: "signin", action: "Sign in" },
-  unknown: { text: "Open, reload to check", cls: "", action: "Reload" },
+  unknown: { text: "Open, no chat box", cls: "", action: "Show" },
+  asleep: { text: "Asleep", cls: "", action: "Wake" },
   closed: { text: "Not open", cls: "", action: "Open" },
 };
 
@@ -59,7 +63,7 @@ const checks = {};
 async function runCheck(id) {
   checks[id] = { busy: true };
   refresh();
-  const res = await ask({ type: "checkSite", provider: id });
+  const res = await ask({ type: "checkSite", provider: id }, 120000);
   checks[id] = res && res.ok ? { items: res.data.items } : { error: (res && res.error) || "Couldn’t check this site." };
   refresh();
 }
@@ -114,7 +118,7 @@ function renderSites(sites) {
     mini.className = "mini";
     state.append(mini, document.createTextNode(st.text));
     const act = button(st.action, "ghost small", async () => {
-      if (s.state === "unknown") await ask({ type: "reloadTab", tabId: s.tabId });
+      if (s.state === "asleep" && s.tabId) await ask({ type: "reloadTab", tabId: s.tabId });
       else if (s.tabId) await ask({ type: "focusTab", tabId: s.tabId });
       else await ask({ type: "openSite", provider: id });
       setTimeout(refresh, 1500);
@@ -148,9 +152,18 @@ async function refresh() {
 
   if (s.connected.length) {
     const c = s.connected[0];
-    setMain("on", "Connected to Roundtable", ["Your page at ", code(host(c.origin)), " can send to your AI accounts."], [
-      button("Show Roundtable", "ghost small", () => ask({ type: "focusTab", tabId: c.tabId })),
-    ]);
+    const actions = [button("Show Roundtable", "ghost small", () => ask({ type: "focusTab", tabId: c.tabId }))];
+    const detail = ["Your page at ", code(host(c.origin)), " can send to your AI accounts."];
+    if (s.lastBlocked) {
+      detail.push(" Another page at ", code(host(s.lastBlocked.origin)), " was blocked.");
+      actions.push(
+        button("Allow it and reload", "primary small", async () => {
+          await ask({ type: "allowOrigin", origin: s.lastBlocked.origin, tabId: s.lastBlocked.tabId });
+          setTimeout(refresh, 2000);
+        }),
+      );
+    }
+    setMain("on", "Connected to Roundtable", detail, actions);
   } else if (s.lastBlocked) {
     const b = s.lastBlocked;
     setMain("bad", "Roundtable was blocked", ["This extension refused ", code(host(b.origin)), " because that address isn’t on its allowed list."], [
@@ -178,8 +191,13 @@ async function refresh() {
 }
 
 async function copyId() {
-  await navigator.clipboard.writeText(chrome.runtime.id).catch(() => {});
-  $("copyId").textContent = "Copied";
+  let ok = true;
+  try {
+    await navigator.clipboard.writeText(chrome.runtime.id);
+  } catch (e) {
+    ok = false;
+  }
+  $("copyId").textContent = ok ? "Copied" : "Copy failed";
   setTimeout(() => ($("copyId").textContent = "Copy"), 1500);
 }
 
@@ -188,8 +206,13 @@ $("refresh").addEventListener("click", refresh);
 $("save").addEventListener("click", async () => {
   const origins = $("origins").value.split("\n").map((x) => x.trim()).filter(Boolean);
   const res = await ask({ type: "saveOrigins", origins });
-  $("saved").textContent = res && res.ok ? "Saved" : "Couldn’t save";
-  setTimeout(() => ($("saved").textContent = ""), 1500);
+  $("saved").textContent =
+    res && res.ok
+      ? res.dropped
+        ? "Saved. " + res.dropped + " line" + (res.dropped > 1 ? "s weren't" : " wasn't") + " an https address and " + (res.dropped > 1 ? "were" : "was") + " left out."
+        : "Saved"
+      : "Couldn’t save";
+  setTimeout(() => ($("saved").textContent = ""), 3000);
   refresh();
 });
 
