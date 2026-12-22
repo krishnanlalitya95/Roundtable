@@ -3944,22 +3944,25 @@ class Relay {
                             </button>
                         )
                     })()}
-                    <div
-                        style={{
-                            fontSize: 18,
-                            fontWeight: 600,
-                            fontFamily: HEAD,
-                            letterSpacing: "-0.03em",
-                        }}
-                    >
-                        Roundtable
-                    </div>
+                    {!narrow && (
+                        <div
+                            style={{
+                                fontSize: 18,
+                                fontWeight: 600,
+                                fontFamily: HEAD,
+                                letterSpacing: "-0.03em",
+                            }}
+                        >
+                            Roundtable
+                        </div>
+                    )}
                 </div>
                 <div
                     style={{
                         display: "flex",
                         alignItems: "center",
-                        gap: 10,
+                        gap: narrow ? 6 : 10,
+                        minWidth: 0,
                     }}
                 >
                     <div
@@ -3969,7 +3972,7 @@ class Relay {
                             gap: 8,
                             fontSize: 12,
                             color: C.muted,
-                            padding: "6px 10px",
+                            padding: narrow ? "6px 8px" : "6px 10px",
                             background: C.chip,
                             borderRadius: 999,
                         }}
@@ -4013,7 +4016,7 @@ class Relay {
                     )}
                     <button
                         className="airt-btn"
-                        style={smallBtn}
+                        style={narrow ? { ...smallBtn, padding: "9px 10px" } : smallBtn}
                         aria-expanded={sheet === "connectors"}
                         aria-haspopup="dialog"
                         onClick={() => {
@@ -4025,7 +4028,7 @@ class Relay {
                     </button>
                     <button
                         className="airt-btn"
-                        style={smallBtn}
+                        style={narrow ? { ...smallBtn, padding: "9px 10px" } : smallBtn}
                         aria-expanded={showSettings}
                         aria-haspopup="dialog"
                         onClick={() => {
