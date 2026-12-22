@@ -339,6 +339,49 @@ function saveStore(data) {
         return false
     }
 }
+// Generated pictures/videos are too big for localStorage, so the copies
+// Roundtable fetched live in IndexedDB and are re-attached on reload.
+// (Before this, previews vanished on reload, leaving only a link chip.)
+function mediaDb() {
+    return new Promise((resolve, reject) => {
+        if (typeof indexedDB === "undefined") return reject(new Error("no idb"))
+        const req = indexedDB.open("roundtable-media", 1)
+        req.onupgradeneeded = () => req.result.createObjectStore("media")
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error)
+    })
+}
+function storeMediaData(id, data) {
+    if (!id || !data) return
+    mediaDb()
+        .then((db) => {
+            const tx = db.transaction("media", "readwrite")
+            tx.objectStore("media").put(data, id)
+        })
+        .catch(() => {})
+}
+function loadMediaData(ids) {
+    return mediaDb().then(
+        (db) =>
+            new Promise((resolve) => {
+                const out = {}
+                if (!ids.length) return resolve(out)
+                const store = db.transaction("media", "readonly").objectStore("media")
+                let left = ids.length
+                ids.forEach((id) => {
+                    const req = store.get(id)
+                    req.onsuccess = () => {
+                        if (typeof req.result === "string") out[id] = req.result
+                        if (--left === 0) resolve(out)
+                    }
+                    req.onerror = () => {
+                        if (--left === 0) resolve(out)
+                    }
+                })
+            }),
+        () => ({})
+    )
+}
 function parseModels(list) {
     const items = (list || "")
         .split(",")
@@ -782,7 +825,34 @@ class Relay {
             }))
         if (typeof s.notes === "string") setNotes(s.notes)
         if (typeof s.useNotes === "boolean") setUseNotes(s.useNotes)
-        if (Array.isArray(s.runs)) setRuns(s.runs)
+        if (Array.isArray(s.runs)) {
+            setRuns(s.runs)
+            const ids = []
+            s.runs.forEach((r) =>
+                Object.values(r.results || {}).forEach((v) =>
+                    (v.media || []).forEach((m) => {
+                        if (m.id && !m.data) ids.push(m.id)
+                    })
+                )
+            )
+            if (ids.length)
+                loadMediaData(ids).then((found) => {
+                    if (!Object.keys(found).length) return
+                    setRuns((prev) =>
+                        prev.map((r) => ({
+                            ...r,
+                            results: Object.fromEntries(
+                                Object.entries(r.results || {}).map(([k, v]) => [
+                                    k,
+                                    v.media
+                                        ? { ...v, media: v.media.map((m) => (m.id && found[m.id] ? { ...m, data: found[m.id] } : m)) }
+                                        : v,
+                                ])
+                            ),
+                        }))
+                    )
+                })
+        }
         setRelayCfg((v) => {
             const saved = s.relayCfg && typeof s.relayCfg === "object" ? s.relayCfg : {}
             const cfg = { ...v }
@@ -817,11 +887,12 @@ class Relay {
                           error: "Roundtable was closed or reloaded before this answer came back.",
                       }
                     : v
-                if (base.logging) base = { ...base, logging: false, logError: "Page was closed before this was saved to the log." } // Pictures are kept for this visit only, so saved history stays small.
+                if (base.logging) base = { ...base, logging: false, logError: "Page was closed before this was saved to the log." } // Picture data lives in IndexedDB (see storeMediaData); history keeps the id.
                 results[k] = base.media
                     ? {
                           ...base,
                           media: base.media.map((m) => ({
+                              id: m.id,
                               kind: m.kind,
                               name: m.name,
                               url: m.url,
@@ -992,7 +1063,13 @@ class Relay {
                     status: "done",
                     text: msg.text || "",
                     warning: msg.warning || undefined,
-                    media: Array.isArray(msg.media) ? msg.media : undefined,
+                    media: Array.isArray(msg.media)
+                        ? msg.media.map((m, i) => {
+                              const id = m.id || msg.jobId + ":" + msg.provider + ":" + i
+                              if (m.data) storeMediaData(id, m.data)
+                              return { ...m, id }
+                          })
+                        : undefined,
                     chatUrl: typeof msg.chatUrl === "string" ? msg.chatUrl : undefined,
                 })
             } else if (msg.type === "error") {
@@ -3876,7 +3953,7 @@ class Relay {
                     ".rt-pick>button{width:36px;height:36px;border:0;border-radius:999px;background:transparent;display:grid;place-items:center;cursor:pointer;padding:0}" +
                     ".rt-pick>button img{opacity:.42;filter:grayscale(1);transition:opacity .15s,filter .15s,transform .15s}" +
                     ".rt-pick:hover>button img{opacity:.8}" +
-                    ".rt-pick.on{background:var(--rt-accent-bg);box-shadow:inset 0 0 0 1px var(--rt-accent-soft)}.rt-pick.on>button img{opacity:1;filter:none}" +
+                    ".rt-pick.on{background:var(--rt-accent-bg)}.rt-pick.on>button img{opacity:1;filter:none}" +
                     ".rt-pick.off>button{cursor:default}.rt-pick.off>button img{opacity:.22}" +
                     ".rt-model{position:relative;display:inline-flex;align-items:center;gap:3px;height:36px;padding:0 9px 0 0;margin-left:-7px;color:var(--rt-muted);font-size:12px;font-weight:550}.rt-model svg{opacity:.65}" +
                     ".rt-send{width:44px;height:44px;margin:-3px;flex-shrink:0;border:0;border-radius:999px;display:grid;place-items:center;background:radial-gradient(circle at center,var(--rt-chip2) 0 19px,transparent 19.5px);color:var(--rt-faint);cursor:default;transition:background .15s,box-shadow .15s,transform .1s}" +
@@ -4287,7 +4364,7 @@ class Relay {
                                                     </button>
                                                 )}
                                                 {on && (
-                                                    <span className="rt-model" title={p.name + " model: " + model}>
+                                                    <span className="rt-model">
                                                         {model !== "Auto" && <span>{model}</span>}
                                                         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
                                                             <path
@@ -5510,6 +5587,7 @@ function FileIcon() {
     )
 }
 function MediaList(props) {
+    const [failed, setFailed] = useState({})
     const pill = {
         fontSize: 12,
         color: "var(--rt-muted)",
@@ -5535,11 +5613,11 @@ function MediaList(props) {
             {props.media.map((m, i) => {
                 const name = nameFor(m, i)
                 const open = () => props.onOpen && props.onOpen({ name, data: m.data, url: m.url })
-                if (m.data && m.kind === "video")
+                if ((m.data || httpsLink(m.url)) && m.kind === "video")
                     return (
                         <div key={i} style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: "100%" }}>
                             <video
-                                src={m.data}
+                                src={m.data || httpsLink(m.url)}
                                 controls
                                 playsInline
                                 preload="metadata"
@@ -5562,7 +5640,8 @@ function MediaList(props) {
                             </div>
                         </div>
                     )
-                if (m.data && (m.kind === "image" || m.kind === "gif"))
+                const src = m.data || (!failed[i] && httpsLink(m.url)) || ""
+                if (src && (m.kind === "image" || m.kind === "gif"))
                     return (
                         <div key={i} style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: "100%" }}>
                             <button
@@ -5581,16 +5660,19 @@ function MediaList(props) {
                                 }}
                             >
                                 <img
-                                    src={m.data}
+                                    src={src}
+                                    onError={() => setFailed((f) => ({ ...f, [i]: true }))}
                                     alt={m.name || "Generated picture"}
                                     style={{ display: "block", maxWidth: "100%", maxHeight: 360, objectFit: "contain" }}
                                 />
                             </button>
-                            <div style={{ display: "flex", gap: 6 }}>
-                                <a className="airt-btn" style={pill} href={m.data} download={name}>
-                                    Download
-                                </a>
-                            </div>
+                            {m.data && (
+                                <div style={{ display: "flex", gap: 6 }}>
+                                    <a className="airt-btn" style={pill} href={m.data} download={name}>
+                                        Download
+                                    </a>
+                                </div>
+                            )}
                         </div>
                     )
                 if (m.data)
