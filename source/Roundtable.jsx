@@ -3867,18 +3867,18 @@ class Relay {
                     ".rt-dock::before{content:'';position:absolute;left:0;right:0;top:-56px;height:56px;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--rt-bg) 85%);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);-webkit-mask-image:linear-gradient(to bottom,transparent,#000 70%);mask-image:linear-gradient(to bottom,transparent,#000 70%)}" +
                     ".rt-dock::after{content:'';position:absolute;left:0;right:0;top:0;bottom:0;z-index:-1;pointer-events:none;background:var(--rt-bg)}" +
                     ".rt-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}" +
-                    ".rt-round{width:40px;height:40px;flex-shrink:0;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);display:grid;place-items:center;cursor:pointer;transition:background .15s,color .15s}" +
+                    ".rt-round{width:36px;height:36px;flex-shrink:0;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);display:grid;place-items:center;cursor:pointer;transition:background .15s,color .15s}" +
                     ".rt-round:hover{background:var(--rt-chip2);color:var(--rt-text)}.rt-round:disabled{opacity:.4;cursor:default}" +
-                    ".rt-mode{position:relative;display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 12px;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);font-size:13px;font-weight:550;flex-shrink:0;cursor:pointer}" +
+                    ".rt-mode{position:relative;display:inline-flex;align-items:center;gap:5px;height:36px;padding:0 11px;border-radius:999px;background:var(--rt-chip);color:var(--rt-muted);font-size:13px;font-weight:550;flex-shrink:0;cursor:pointer}" +
                     ".rt-mode:hover{background:var(--rt-chip2);color:var(--rt-text)}" +
                     ".rt-mode select,.rt-model select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px}" +
-                    ".rt-pick{position:relative;display:inline-flex;align-items:center;height:40px;border-radius:999px;flex-shrink:0;transition:background .15s}" +
-                    ".rt-pick>button{width:40px;height:40px;border:0;border-radius:999px;background:transparent;display:grid;place-items:center;cursor:pointer;padding:0}" +
+                    ".rt-pick{position:relative;display:inline-flex;align-items:center;height:36px;border-radius:999px;flex-shrink:0;transition:background .15s,box-shadow .15s}" +
+                    ".rt-pick>button{width:36px;height:36px;border:0;border-radius:999px;background:transparent;display:grid;place-items:center;cursor:pointer;padding:0}" +
                     ".rt-pick>button img{opacity:.42;filter:grayscale(1);transition:opacity .15s,filter .15s,transform .15s}" +
                     ".rt-pick:hover>button img{opacity:.8}" +
-                    ".rt-pick.on{background:var(--rt-accent-bg);box-shadow:inset 0 0 0 1.5px var(--rt-accent-soft)}.rt-pick.on::after{content:'';position:absolute;left:50%;bottom:3px;width:5px;height:5px;margin-left:-2.5px;border-radius:5px;background:var(--rt-accent-soft);pointer-events:none}.rt-pick.on>button img{opacity:1;filter:none}" +
+                    ".rt-pick.on{background:var(--rt-accent-bg);box-shadow:inset 0 0 0 1px var(--rt-accent-soft)}.rt-pick.on>button img{opacity:1;filter:none}" +
                     ".rt-pick.off>button{cursor:default}.rt-pick.off>button img{opacity:.22}" +
-                    ".rt-model{position:relative;display:inline-flex;align-items:center;gap:4px;height:40px;padding:0 10px 0 0;margin-left:-4px;color:var(--rt-muted);font-size:12px;font-weight:550}" +
+                    ".rt-model{position:relative;display:inline-flex;align-items:center;gap:3px;height:36px;padding:0 9px 0 0;margin-left:-7px;color:var(--rt-muted);font-size:12px;font-weight:550}.rt-model svg{opacity:.65}" +
                     ".rt-send{width:44px;height:44px;margin:-3px;flex-shrink:0;border:0;border-radius:999px;display:grid;place-items:center;background:radial-gradient(circle at center,var(--rt-chip2) 0 19px,transparent 19.5px);color:var(--rt-faint);cursor:default;transition:background .15s,box-shadow .15s,transform .1s}" +
                     ".rt-send.ready{background:radial-gradient(circle at center,#6E55F5 0 19px,transparent 19.5px);color:#fff;cursor:pointer;filter:drop-shadow(0 6px 10px rgba(110,85,245,.38))}.rt-send.ready:hover{background:radial-gradient(circle at center,#7C66FF 0 19px,transparent 19.5px)}.rt-send.ready:active{transform:scale(.96)}" +
                     ".airt-logo-btn{position:relative;display:grid;place-items:center;width:44px;height:44px;margin:-11px;padding:0;border:0;border-radius:10px;background:transparent;cursor:pointer}" +
@@ -4254,7 +4254,7 @@ class Relay {
                                 </label>
                                 <div
                                     className="airt-noscroll"
-                                    style={{ display: "flex", alignItems: "center", gap: 2, overflowX: "auto", minWidth: 0, flex: 1 }}
+                                    style={{ display: "flex", alignItems: "center", gap: 6, overflowX: "auto", minWidth: 0, flex: 1, padding: "2px 2px 2px 0" }}
                                 >
                                     {PROVIDERS.filter((p) => !!allowedModels(mode, p.id)).map((p) => {
                                         const allowed = allowedModels(mode, p.id)
@@ -4288,7 +4288,7 @@ class Relay {
                                                 )}
                                                 {on && (
                                                     <span className="rt-model" title={p.name + " model: " + model}>
-                                                        <span>{model}</span>
+                                                        {model !== "Auto" && <span>{model}</span>}
                                                         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
                                                             <path
                                                                 d="M2 4l3 3 3-3"
