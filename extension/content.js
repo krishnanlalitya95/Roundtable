@@ -108,7 +108,7 @@
   // so check the start and the end.)
   function echoesPrompt(el, prompt) {
     if (!el || !prompt) return false;
-    const text = squash(el.innerText || "");
+    const text = squash(el.innerText || el.textContent || "");
     const whole = squash(prompt);
     if (!text || !whole) return false;
     return text.includes(whole.slice(0, 60)) || text.includes(whole.slice(-60)) || whole.includes(text.slice(0, 60));
@@ -121,7 +121,7 @@
   function textAfterPrompt() {
     if (!currentPrompt) return "";
     const main = document.querySelector("main") || document.body;
-    const page = main.innerText || "";
+    const page = main.innerText || main.textContent || "";
     const probe = currentPrompt.trim().split("\n").pop().slice(-60);
     const at = probe ? page.lastIndexOf(probe) : -1;
     if (at < 0) return "";
@@ -153,8 +153,30 @@
     "[class*='screen-reader' i]",
   ];
   const UI_LINES = /^(copy|edit|retry|redo|share|good response|bad response|show thinking|hide thinking|thinking…?|thought for .*|searched( the web)?.*|sources|(gemini|chatgpt|claude|muse|you) said)$/i;
+  // In a background tab the AI sites skip rendering off-screen turns
+  // (content-visibility), so innerText comes back empty or partial until
+  // the tab is opened — which is why replies only appeared after opening
+  // the ChatGPT tab. Read the DOM text directly as the fallback.
+  function domText(el) {
+    const parts = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    let lastBlock = null;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest("script,style")) continue;
+      const block = parent.closest("p,li,h1,h2,h3,h4,pre,blockquote,tr");
+      if (block && block !== lastBlock && parts.length) parts.push("\n");
+      lastBlock = block;
+      const v = node.nodeValue;
+      if (v && v.trim()) parts.push(v.trim());
+    }
+    return parts.join(" ").replace(/ *\n */g, "\n").trim();
+  }
   function answerText(el) {
-    let text = el.innerText || "";
+    const rendered = el.innerText || "";
+    const plain = domText(el);
+    let text = plain.length > rendered.trim().length * 1.4 ? plain : rendered;
     for (const sel of NOT_ANSWER) {
       let parts = [];
       try {
@@ -163,7 +185,7 @@
         continue;
       }
       for (const part of parts) {
-        const t = (part.innerText || "").trim();
+        const t = (part.innerText || part.textContent || "").trim();
         if (t && t.length < text.length) text = text.replace(t, "");
       }
     }
@@ -270,7 +292,7 @@
     let node = el;
     for (let i = 0; i < 16 && node && node !== document.body && node.tagName !== "MAIN"; i++, node = node.parentElement) {
       if (unionOf(P.responses, node).length > 1) break;
-      if ((P.done || []).some((s) => { try { return Array.from(node.querySelectorAll(s)).some(visible); } catch (e) { return false; } })) return node;
+      if ((P.done || []).some((s) => { try { return Array.from(node.querySelectorAll(s)).some((el) => visible(el) || document.hidden); } catch (e) { return false; } })) return node;
     }
     // No done-actions found: stay with the known turn element, not a huge
     // ancestor that might hold the sidebar or the composer's attachments.
@@ -289,7 +311,7 @@
     if (!box) return false;
     return (P.done || []).some((s) => {
       try {
-        return Array.from(box.querySelectorAll(s)).some(visible);
+        return Array.from(box.querySelectorAll(s)).some((el) => visible(el) || document.hidden);
       } catch (e) {
         return false;
       }
@@ -303,10 +325,10 @@
     if (!box) return false;
     for (const s of P.mediaPending || ["[aria-busy='true']"]) {
       try {
-        if (Array.from(box.querySelectorAll(s)).some(visible)) return true;
+        if (Array.from(box.querySelectorAll(s)).some((el) => visible(el) || document.hidden)) return true;
       } catch (e) {}
     }
-    const lines = (box.innerText || "").split("\n").map((t) => t.trim()).filter(Boolean);
+    const lines = (box.innerText || box.textContent || "").split("\n").map((t) => t.trim()).filter(Boolean);
     return lines.some((t) => t.length < 90 && /^(creating|generating|rendering|making|drawing|working on).*(image|picture|video|gif|artwork)?[.…]*$/i.test(t));
   }
 
