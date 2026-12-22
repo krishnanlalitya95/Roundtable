@@ -1,7 +1,7 @@
 import { LOGO } from "./logos.js"
 // Roundtable: one box for Claude, ChatGPT, Gemini and Muse, sent through the Roundtable Bridge extension.
 // This file is the source of truth. Build with source/build.sh.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
     LOG_ASK,
     LOG_FILE,
@@ -29,6 +29,11 @@ import {
     whoAmI,
     writeLog,
     readRepoFile,
+    ensureDataRepo,
+    pushSync,
+    pullSync,
+    fetchSyncMedia,
+    syncMediaPath,
 } from "./projects.js"
 const PROVIDERS = [
     {
@@ -656,6 +661,8 @@ class Relay {
     const skipSaveRef = useRef(false)
     const [dragging, setDragging] = useState(false)
     const fileInputRef = useRef(null)
+    const composerRef = useRef(null)
+    const keysRef = useRef({})
     const [extVersion, setExtVersion] = useState("")
     const [siteState, setSiteState] = useState({}) // AI id -> "ready", "signin", "closed" or "unknown"
     // Projects keep a log (ROUNDTABLE.md) that every AI is given as context.
@@ -670,6 +677,13 @@ class Relay {
     const [ghToken, setGhToken] = useState("")
     const [ghLogin, setGhLogin] = useState("")
     const [ghNote, setGhNote] = useState("")
+    const [syncOn, setSyncOn] = useState(false)
+    const [syncRepo, setSyncRepo] = useState("")
+    const [syncNote, setSyncNote] = useState("")
+    const [syncBusy, setSyncBusy] = useState(false)
+    const syncBusyRef = useRef(false)
+    const syncSkipRef = useRef(false) // skip one auto-push after a pull-merge
+    const syncPulledRef = useRef(false)
     const [sheet, setSheet] = useState("") // "", "projects", "connectors" or "log"
     const [newProj, setNewProj] = useState({ name: "", brief: "", repoMode: "new", existing: "" })
     const [projNote, setProjNote] = useState("")
@@ -812,6 +826,8 @@ class Relay {
         if (s.theme === "light" || s.theme === "dark") setTheme(s.theme)
         if (typeof s.ghToken === "string") setGhToken(s.ghToken)
         if (typeof s.ghLogin === "string") setGhLogin(s.ghLogin)
+        if (typeof s.syncOn === "boolean") setSyncOn(s.syncOn)
+        if (typeof s.syncRepo === "string") setSyncRepo(s.syncRepo)
         if (s.connectors && typeof s.connectors === "object") setConnectors(s.connectors)
         if (s.chosenModel)
             setChosenModel((v) => ({
@@ -896,6 +912,7 @@ class Relay {
                               kind: m.kind,
                               name: m.name,
                               url: m.url,
+                              ghPath: m.ghPath,
                           })),
                       }
                     : base
@@ -927,6 +944,8 @@ class Relay {
             theme,
             ghToken,
             ghLogin,
+            syncOn,
+            syncRepo,
             connectors,
         }
         if (!saveStore(store)) {
@@ -960,6 +979,8 @@ class Relay {
         theme,
         ghToken,
         ghLogin,
+        syncOn,
+        syncRepo,
         connectors,
     ])
     useEffect(() => {
@@ -1843,6 +1864,188 @@ class Relay {
         setChats(chatsRef.current)
     }
     const patchChat = (id, fn) => setChatsNow((cs) => cs.map((c) => (c.id === id ? fn(c) : c)))
+
+    // ---------- GitHub sync: chats & media in a private roundtable-data repo ----------
+    const savedRunsShape = (list) =>
+        (list || [])
+            .filter((r) => !r.remote)
+            .slice(-80)
+            .map((r) => {
+                const results = {}
+                Object.keys(r.results || {}).forEach((k) => {
+                    const v = r.results[k]
+                    let base = isBusy(v.status)
+                        ? { ...v, status: "error", error: "Roundtable was closed or reloaded before this answer came back." }
+                        : v
+                    if (base.logging) base = { ...base, logging: false, logError: "Page was closed before this was saved to the log." }
+                    results[k] = base.media
+                        ? {
+                              ...base,
+                              media: base.media.map((m) => ({
+                                  id: m.id,
+                                  kind: m.kind,
+                                  name: m.name,
+                                  url: m.url,
+                                  ghPath: m.ghPath || (m.id && m.data ? syncMediaPath(m.id, m.kind, m.name, m.data) : undefined),
+                              })),
+                          }
+                        : base
+                })
+                return { ...r, results }
+            })
+    const mergeSyncRuns = (local, incoming) => {
+        const score = (r) => {
+            const done = Object.values(r.results || {}).filter((v) => v && v.status === "done").length
+            return done * 1e15 + (r.at || 0)
+        }
+        const byId = {}
+        ;(local || []).forEach((r) => {
+            if (r && r.id) byId[r.id] = r
+        })
+        ;(incoming || []).forEach((r) => {
+            if (!r || !r.id) return
+            const mine = byId[r.id]
+            if (!mine || score(r) > score(mine)) {
+                // Keep any media data already in memory for the winning copy.
+                if (mine) {
+                    const dataById = {}
+                    Object.values(mine.results || {}).forEach((v) => (v.media || []).forEach((m) => m.id && m.data && (dataById[m.id] = m.data)))
+                    Object.values(r.results || {}).forEach((v) =>
+                        (v.media || []).forEach((m) => {
+                            if (m.id && !m.data && dataById[m.id]) m.data = dataById[m.id]
+                        }),
+                    )
+                }
+                byId[r.id] = r
+            }
+        })
+        return Object.values(byId).sort((a, b) => (a.at || 0) - (b.at || 0)).slice(-80)
+    }
+    const pullAndMerge = async (repo) => {
+        const state = await pullSync(ghToken, repo)
+        if (!state) return false
+        if (Array.isArray(state.chats)) setChatsNow((cs) => mergeChats(cs, state.chats))
+        if (Array.isArray(state.runs)) {
+            const merged = mergeSyncRuns(runsRef.current, state.runs)
+            runsRef.current = merged
+            setRuns(merged)
+            syncSkipRef.current = true
+            // Fetch media we only have metadata for, into IndexedDB + memory.
+            const missing = []
+            merged.forEach((r) =>
+                Object.values(r.results || {}).forEach((v) =>
+                    (v.media || []).forEach((m) => {
+                        if (m.id && m.ghPath && !m.data) missing.push(m)
+                    }),
+                ),
+            )
+            for (const m of missing) {
+                try {
+                    const data = await fetchSyncMedia(ghToken, repo, m.ghPath)
+                    storeMediaData(m.id, data)
+                    setRuns((prev) =>
+                        prev.map((r) => ({
+                            ...r,
+                            results: Object.fromEntries(
+                                Object.entries(r.results || {}).map(([k, v]) => [
+                                    k,
+                                    v.media ? { ...v, media: v.media.map((x) => (x.id === m.id ? { ...x, data } : x)) } : v,
+                                ]),
+                            ),
+                        })),
+                    )
+                } catch (e) {
+                    /* link chip remains as fallback */
+                }
+            }
+        }
+        return true
+    }
+    const doPush = async (repo) => {
+        const media = []
+        const seen = new Set()
+        runsRef.current.forEach((r) =>
+            Object.values(r.results || {}).forEach((v) =>
+                (v.media || []).forEach((m) => {
+                    if (m.id && !seen.has(m.id)) {
+                        seen.add(m.id)
+                        media.push({ id: m.id, kind: m.kind, name: m.name, data: m.data })
+                    }
+                }),
+            ),
+        )
+        const needIds = media.filter((m) => !m.data).map((m) => m.id)
+        if (needIds.length) {
+            const found = await loadMediaData(needIds)
+            media.forEach((m) => {
+                if (!m.data && found[m.id]) m.data = found[m.id]
+            })
+        }
+        const state = { version: 1, updatedAt: Date.now(), chats: chatsRef.current, runs: savedRunsShape(runsRef.current) }
+        return pushSync(ghToken, repo, { state, media: media.filter((m) => m.data) })
+    }
+    const syncNow = async (enable) => {
+        if (!ghToken) {
+            setSyncNote("Add your GitHub token above first, then turn sync on.")
+            return
+        }
+        if (syncBusyRef.current) return
+        syncBusyRef.current = true
+        setSyncBusy(true)
+        setSyncNote("Syncing…")
+        try {
+            const repo = syncRepo || (await ensureDataRepo(ghToken))
+            if (repo !== syncRepo) setSyncRepo(repo)
+            await pullAndMerge(repo)
+            const res = await doPush(repo)
+            if (enable) setSyncOn(true)
+            setSyncNote(
+                "Synced to " + repo + " · " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) +
+                    (res.warnings.length ? " · " + res.warnings.join(" ") : ""),
+            )
+        } catch (e) {
+            setSyncNote(e.message || String(e))
+        } finally {
+            syncBusyRef.current = false
+            setSyncBusy(false)
+        }
+    }
+    // On load with sync on: pull + merge once, then push local changes up.
+    useEffect(() => {
+        if (!loaded || !syncOn || !ghToken || syncPulledRef.current) return
+        syncPulledRef.current = true
+        syncNow(false)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loaded, syncOn, ghToken])
+    // Auto-push, debounced, once nothing is still answering.
+    useEffect(() => {
+        if (!loaded || !syncOn || !ghToken) return
+        if (syncSkipRef.current) {
+            syncSkipRef.current = false
+            return
+        }
+        if (runs.some((r) => (r.targets || []).some((t) => r.results[t] && isBusy(r.results[t].status)))) return
+        const timer = setTimeout(() => {
+            if (!syncBusyRef.current && syncRepo) {
+                syncBusyRef.current = true
+                setSyncBusy(true)
+                doPush(syncRepo)
+                    .then((res) =>
+                        setSyncNote(
+                            "Synced to " + syncRepo + " · " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) +
+                                (res.warnings.length ? " · " + res.warnings.join(" ") : ""),
+                        ),
+                    )
+                    .catch((e) => setSyncNote(e.message || String(e)))
+                    .finally(() => {
+                        syncBusyRef.current = false
+                        setSyncBusy(false)
+                    })
+            }
+        }, 8000)
+        return () => clearTimeout(timer)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loaded, syncOn, ghToken, syncRepo, runs, chats])
     // Repo writes run one at a time, in order.
     const queue = (job) => {
         logQueue.current = logQueue.current.then(job).catch(() => {})
@@ -2509,7 +2712,8 @@ class Relay {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [sheet, canCheckConnectors])
     // Pick any mix of AIs. Several picked means one reply with a tab for each.
-    const toggle = (id) => setSelected((s) => ({ ...s, [id]: !s[id] })) // ---------- UI ----------
+    const toggle = (id) => setSelected((s) => ({ ...s, [id]: !s[id] }))
+    keysRef.current = { toggle, offline, allowedModels, mode } // ---------- UI ----------
     const pill = (on) => ({
         display: "flex",
         alignItems: "center",
@@ -2998,12 +3202,28 @@ class Relay {
             window.removeEventListener("keydown", onKey)
         }
     }, [])
-    // Cmd+B on a Mac, Ctrl+B elsewhere, shows or hides the side list.
+    // Keyboard: Cmd/Ctrl+B side list, Cmd/Ctrl+K or "/" focus the composer,
+    // Alt/Option+1-4 pick an AI. Typing in a field is never hijacked.
     useEffect(() => {
         const onKey = (e) => {
+            const tag = e.target && e.target.tagName
+            const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable)
             if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "B")) {
                 e.preventDefault()
                 toggleRef.current()
+            } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.key === "k" || e.key === "K")) {
+                e.preventDefault()
+                if (composerRef.current) composerRef.current.focus()
+            } else if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                e.preventDefault()
+                if (composerRef.current) composerRef.current.focus()
+            } else if (e.altKey && !e.metaKey && !e.ctrlKey && ["1", "2", "3", "4"].includes(e.key)) {
+                const k = keysRef.current
+                const provider = PROVIDERS[Number(e.key) - 1]
+                if (provider && k.toggle && k.allowedModels && k.allowedModels(k.mode, provider.id) && !k.offline(provider.id)) {
+                    e.preventDefault()
+                    k.toggle(provider.id)
+                }
             }
         }
         window.addEventListener("keydown", onKey)
@@ -3454,6 +3674,47 @@ class Relay {
                 {ghLogin
                     ? "Signed in to GitHub as @" + ghLogin
                     : ghNote || (ghToken ? "Click outside the box to check it" : "No token yet")}
+            </div>
+            <div style={{ borderTop: "1px solid " + C.border, paddingTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                    <div style={{ fontSize: 13, fontWeight: 550, color: C.text }}>Sync chats &amp; media to GitHub</div>
+                    <button
+                        className="airt-btn"
+                        style={{
+                            ...smallBtn,
+                            background: syncOn ? C.accentBg : C.chip,
+                            color: syncOn ? C.accentInk : C.muted,
+                            opacity: syncBusy ? 0.6 : 1,
+                        }}
+                        disabled={syncBusy}
+                        aria-pressed={syncOn}
+                        onClick={() => {
+                            if (syncOn) {
+                                setSyncOn(false)
+                                setSyncNote("Sync off. Your data stays in " + (syncRepo || "the private repo") + " and in this browser.")
+                            } else syncNow(true)
+                        }}
+                    >
+                        {syncBusy ? "Syncing…" : syncOn ? "On" : "Turn on"}
+                    </button>
+                </div>
+                <div style={helpText}>
+                    Keeps chats, answers and generated pictures/videos in a private repo
+                    {syncRepo ? " (" + syncRepo + ")" : " (roundtable-data)"} under your GitHub account, so they survive reloads and
+                    show up on your other devices. Media over 25 MB stays in this browser only.
+                </div>
+                {syncOn && (
+                    <div>
+                        <button className="airt-btn" style={{ ...smallBtn, opacity: syncBusy ? 0.6 : 1 }} disabled={syncBusy} onClick={() => syncNow(false)}>
+                            Sync now
+                        </button>
+                    </div>
+                )}
+                {syncNote && (
+                    <div style={{ fontSize: 12, color: syncNote.startsWith("Synced") || syncNote.startsWith("Sync off") ? C.accentSoft : syncNote === "Syncing…" ? C.faint : C.red }} role="status">
+                        {syncNote}
+                    </div>
+                )}
             </div>
         </div>
     )
@@ -4220,6 +4481,7 @@ class Relay {
                                 </div>
                             )}
                             <textarea
+                                ref={composerRef}
                                 className="airt-input"
                                 aria-label="Message"
                                 value={prompt}
@@ -4234,9 +4496,11 @@ class Relay {
                                     }
                                 }}
                                 onKeyDown={(e) => {
-                                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                                         e.preventDefault()
                                         send()
+                                    } else if (e.key === "Escape" && !sheet && !showSettings && !viewing) {
+                                        e.currentTarget.blur()
                                     }
                                 }}
                                 placeholder={
@@ -4416,7 +4680,7 @@ class Relay {
                                     className={"rt-send" + (canSend ? " ready" : "")}
                                     onClick={send}
                                     disabled={!canSend}
-                                    title={isMac ? "Send (⌘ Enter)" : "Send (Ctrl+Enter)"}
+                                    title="Send (Enter)"
                                 >
                                     <svg
                                         width="16"
@@ -4699,6 +4963,26 @@ class Relay {
                         )}
                     </div>
                     {renderGitHubSettings()}
+                    <div style={{ borderTop: "1px solid " + C.border, paddingTop: 16 }}>
+                        <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: ".06em", textTransform: "uppercase", color: C.faint, marginBottom: 8 }}>
+                            Keyboard
+                        </div>
+                        <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "5px 14px", fontSize: 12, color: C.muted }}>
+                            {[
+                                ["Enter", "Send"],
+                                ["Shift + Enter", "New line"],
+                                [(isMac ? "⌘K" : "Ctrl+K") + " or /", "Focus the message box"],
+                                [isMac ? "⌘B" : "Ctrl+B", "Show or hide chats"],
+                                [(isMac ? "⌥" : "Alt+") + "1–4", "Pick Claude, ChatGPT, Gemini, Muse"],
+                                ["Esc", "Close"],
+                            ].map(([keys, what]) => (
+                                <Fragment key={keys}>
+                                    <span style={{ color: C.text, fontWeight: 550, whiteSpace: "nowrap" }}>{keys}</span>
+                                    <span>{what}</span>
+                                </Fragment>
+                            ))}
+                        </div>
+                    </div>
                     <div
                         style={{
                             display: "flex",

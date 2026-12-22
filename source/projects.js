@@ -467,3 +467,126 @@ export async function readRepoFile(token, fullName, path, type) {
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))
     return "data:" + (type || res.headers.get("content-type") || "application/octet-stream").split(";")[0] + ";base64," + btoa(bin)
 }
+
+// ---------- Sync: chats & media in a private data repo ----------
+//
+// roundtable-data/ (private, under the token owner's account)
+//   roundtable.json   chats + runs (media metadata only, with ghPath)
+//   media/<id>.<ext>  generated pictures/videos/files, one file per media id
+//
+// The browser keeps the fast local copy (localStorage + IndexedDB); this repo
+// is the durable copy that survives reloads, browser-data clears and moves
+// between devices. Media paths are deterministic from the media id, so the
+// JSON state can reference a file before/without uploading it again.
+
+export const SYNC_REPO_NAME = "roundtable-data"
+export const SYNC_STATE_FILE = "roundtable.json"
+const SYNC_MEDIA_CAP = 25 * 1024 * 1024 // bytes; bigger media stays local only
+
+export function syncMediaPath(id, kind, name, data) {
+    const safe = String(id || "media").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "media"
+    const fromName = (String(name || "").match(/\.[a-z0-9]{2,5}$/i) || [""])[0].toLowerCase()
+    const ext = fromName || extFor({ kind, name, data }) || (kind === "image" || kind === "gif" ? ".png" : kind === "video" ? ".mp4" : "")
+    return "media/" + safe + ext
+}
+
+export async function ensureDataRepo(token) {
+    const login = await whoAmI(token)
+    const fullName = login + "/" + SYNC_REPO_NAME
+    try {
+        const repo = await gh(token, "/repos/" + fullName)
+        if (repo.private !== true)
+            throw new Error(
+                fullName + " already exists but is public, so Roundtable will not sync chats there. Make it private on GitHub, or rename it, then try again.",
+            )
+        return repo.full_name || fullName
+    } catch (e) {
+        if (e.status !== 404) throw e
+    }
+    const created = await createRepo(token, SYNC_REPO_NAME, "Roundtable sync: chats and generated media (private)")
+    await putFile(
+        token,
+        created,
+        "README.md",
+        textToBase64(
+            "# Roundtable data\n\nPrivate sync storage for Roundtable: `roundtable.json` holds chats and answers, `media/` holds generated pictures, videos and files. Kept up to date by Roundtable; edit with care.\n",
+        ),
+        "Start the Roundtable data repo",
+    )
+    return created
+}
+
+// Uploads any media not already in the repo, then writes the JSON state.
+// Media is content-addressed by id, so re-pushes only send what's new.
+export async function pushSync(token, repo, payload) {
+    const warnings = []
+    let uploaded = 0
+    for (const m of (payload && payload.media) || []) {
+        if (!m || !m.id || !m.data) continue
+        const approxBytes = Math.floor((m.data.length * 3) / 4)
+        if (approxBytes > SYNC_MEDIA_CAP) {
+            warnings.push((m.name || m.id) + " is over 25 MB, so it stays in this browser only.")
+            continue
+        }
+        const b64 = dataUrlToBase64(m.data)
+        if (!b64) {
+            warnings.push((m.name || m.id) + " could not be read for upload, so it stays in this browser only.")
+            continue
+        }
+        const path = syncMediaPath(m.id, m.kind, m.name, m.data)
+        try {
+            await gh(token, "/repos/" + repo + "/contents/" + path.split("/").map(encodeURIComponent).join("/"))
+            continue // already there
+        } catch (e) {
+            if (e.status !== 404) throw e
+        }
+        await putFile(token, repo, path, b64, "Roundtable media: " + (m.name || m.id))
+        uploaded += 1
+    }
+    const text = JSON.stringify((payload && payload.state) || {}, null, 1)
+    for (let attempt = 0; attempt < 3; attempt++) {
+        let sha = ""
+        try {
+            const cur = await gh(token, "/repos/" + repo + "/contents/" + SYNC_STATE_FILE)
+            sha = cur.sha || ""
+        } catch (e) {
+            if (e.status !== 404) throw e
+        }
+        try {
+            await gh(token, "/repos/" + repo + "/contents/" + SYNC_STATE_FILE, {
+                method: "PUT",
+                body: JSON.stringify({ message: "Roundtable sync", content: b64encode(text), ...(sha ? { sha } : {}) }),
+            })
+            return { uploaded, warnings }
+        } catch (e) {
+            if (e.status !== 409 && e.status !== 422) throw e
+            if (attempt === 2) throw new Error("Another device synced at the same time. Try Sync now again.")
+        }
+    }
+    return { uploaded, warnings }
+}
+
+export async function pullSync(token, repo) {
+    let f
+    try {
+        f = await gh(token, "/repos/" + repo + "/contents/" + SYNC_STATE_FILE)
+    } catch (e) {
+        if (e.status === 404) return null
+        throw e
+    }
+    // The contents API omits the body for files over ~1 MB; fetch raw then.
+    let text = f && f.content ? b64decode(f.content) : ""
+    if (!text) {
+        const dataUrl = await readRepoFile(token, repo, SYNC_STATE_FILE, "application/json")
+        text = b64decode(dataUrlToBase64(dataUrl))
+    }
+    try {
+        return JSON.parse(text)
+    } catch (e) {
+        throw new Error("roundtable.json in " + repo + " could not be read as JSON, so nothing was merged.")
+    }
+}
+
+export async function fetchSyncMedia(token, repo, path, type) {
+    return readRepoFile(token, repo, path, type)
+}
