@@ -1898,7 +1898,7 @@ class Relay {
             : NAME[id] + " is signed out. Click to open it and sign in."
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.13.0")
+    const hasNew = newerOrSame(extVersion, "0.13.1")
     const reachable = conn === "connected" || (isRemote && relayState === "open" && macOnline)
     const canSend = reachable && !preparing && filesPending === 0 && (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
@@ -1963,7 +1963,7 @@ class Relay {
             window.removeEventListener("focus", onFocus)
         }
     }, [conn, extVersion, request])
-    // Managed AI window (Bridge 0.13.0): read the Bridge's own setting back
+    // Managed AI window (Bridge 0.13.1): read the Bridge's own setting back
     // whenever it connects, so Settings shows the truth, not a guess.
     useEffect(() => {
         if (conn !== "connected" || !hasNew) return
@@ -3030,10 +3030,9 @@ class Relay {
                             "Stopped before any reply came back."
                         )
                     ) : (
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 9, color: C.muted }}>
-                            <Block size={18} state="thinking" />
-                            {STATUS_LABEL[r.status] || "Working…"}
-                        </span>
+                        // Busy with no text yet: footer is the single status
+                        // indicator; body stays quiet (no duplicate Block/label).
+                        <span aria-hidden="true" style={{ display: "block", minHeight: 27 }} />
                     )}
                 </div>
                 {text && r.status === "error" && r.error && (
@@ -3275,6 +3274,7 @@ class Relay {
                                     return (
                                         <button
                                             key={t}
+                                            className="rt-tab"
                                             role="tab"
                                             id={"rt-tab-" + run.id + "-" + t}
                                             aria-selected={on}
@@ -3318,8 +3318,8 @@ class Relay {
                                         >
                                             <AiLogo id={t} size={16} />
                                             <span>{r && r.model && r.model !== "Auto" ? NAME[t] + " · " + r.model : NAME[t]}</span>
-                                            {r && isBusy(r.status) && <Block size={12} state="thinking" />}
-                                            {r && r.status === "error" && <Block size={12} state="error" />}
+                                            {r && !on && isBusy(r.status) && <Block size={12} state="thinking" />}
+                                            {r && !on && r.status === "error" && <Block size={12} state="error" />}
                                         </button>
                                     )
                                 })}
@@ -4274,7 +4274,7 @@ class Relay {
                     ? " From your phone, checks run on " + effectiveHost.name + "."
                     : !canCheckConnectors &&
                       (conn === "connected"
-                          ? " Update Roundtable Bridge to 0.13.0 to check them from here."
+                          ? " Update Roundtable Bridge to 0.13.1 to check them from here."
                           : " Connect Roundtable Bridge, or wait for your Mac, to check them from here.")}
             </div>
             {PROVIDERS.map((p) => {
@@ -4494,7 +4494,7 @@ class Relay {
                     ".airt-logo-btn:hover .airt-tip,.airt-logo-btn:focus-visible .airt-tip{opacity:1}" +
 
                     ".airt-row:hover{background:var(--rt-raised) !important}.airt-row:hover .airt-x,.airt-row:focus-within .airt-x{opacity:1 !important}@media (max-width:640px){.airt-x{opacity:.4 !important}}" +
-                    ".airt-btn:focus-visible,.airt-row:focus-visible,button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--rt-accent-soft);outline-offset:2px}.rt-mode:focus-within{outline:none;border-radius:999px;background:var(--rt-accent-bg)}.rt-mode button:focus-visible,.rt-pick button:focus-visible{outline:none}.rt-pick:focus-within{outline:none;background:var(--rt-accent-bg)}.rt-pick>button:focus-visible{outline:none}" +
+                    ".airt-btn:focus-visible,.airt-row:focus-visible,button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--rt-accent-soft);outline-offset:2px}.rt-mode:focus-within{outline:none;border-radius:999px;background:var(--rt-accent-bg)}.rt-mode button:focus-visible,.rt-pick button:focus-visible{outline:none}.rt-pick:focus-within{outline:none;background:var(--rt-accent-bg)}.rt-pick>button:focus-visible{outline:none}.rt-tab:focus-visible,[role=tab]:focus-visible{outline:none;background:var(--rt-accent-bg)}.airt-btn:focus-visible{outline:none;background:var(--rt-accent-bg)}" +
                     ".airt-scroll::-webkit-scrollbar{width:10px}.airt-scroll::-webkit-scrollbar-thumb{background:var(--rt-line);border-radius:10px;border:3px solid var(--rt-bg)}" +
                     ".airt-select{appearance:none;-webkit-appearance:none;background-color:var(--rt-chip);color:var(--rt-text);border:1px solid transparent;border-radius:999px;padding:4px 22px 4px 10px;font:inherit;font-size:12px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,var(--rt-muted) 50%),linear-gradient(135deg,var(--rt-muted) 50%,transparent 50%);background-position:calc(100% - 11px) 50%,calc(100% - 7px) 50%;background-size:4px 4px;background-repeat:no-repeat}.airt-select option{background:var(--rt-surface);color:var(--rt-text)}" +
                     ".airt-select:disabled{opacity:.4;cursor:default}" +
@@ -4764,7 +4764,7 @@ class Relay {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.13.0 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.13.1 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
@@ -5133,7 +5133,7 @@ class Relay {
                                 conn !== "connected"
                                     ? "Needs Roundtable Bridge on this computer"
                                     : !hasNew
-                                      ? "Update Roundtable Bridge to 0.13.0 to use this"
+                                      ? "Update Roundtable Bridge to 0.13.1 to use this"
                                       : "AI tabs stay together in one window that opens without taking focus"
                             }
                         />
@@ -5141,7 +5141,7 @@ class Relay {
                             {conn !== "connected"
                                 ? "Needs Roundtable Bridge on this computer. On your phone, this is set on each Mac."
                                 : !hasNew
-                                  ? "Update Roundtable Bridge to 0.13.0 to use this."
+                                  ? "Update Roundtable Bridge to 0.13.1 to use this."
                                   : "Claude, ChatGPT, Gemini and Muse tabs stay together in one separate window that opens without taking focus, so Roundtable stays in front while they answer."}
                         </div>
                     </div>

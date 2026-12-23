@@ -323,11 +323,21 @@ async function pingTab(tabId) {
   return null;
 }
 
-async function ensureContentScript(tabId) {
+function tabHasStartedJob(tabId) {
+  for (const job of jobs.values())
+    for (const provider of job.left) {
+      const t = job.targets && job.targets[provider];
+      if (t && t.tabId === tabId && t.started) return true;
+    }
+  return false;
+}
+async function ensureContentScript(tabId, allowReload = true) {
   const res = await pingTab(tabId);
   if (res) return res;
   // Still no answer: the tab is stuck or was unloaded. Reload it once and try again,
-  // so a dropped tab doesn't show up as a disconnected AI.
+  // so a dropped tab doesn't show up as a disconnected AI. Never reload a tab
+  // that is mid-answer for us — that would destroy the run we are fetching.
+  if (!allowReload || tabHasStartedJob(tabId)) throw new Error("Couldn’t connect to the tab yet.");
   await chrome.tabs.reload(tabId).catch(() => {});
   await sleep(500);
   await waitForComplete(tabId);
@@ -385,7 +395,7 @@ function queueRun(port, jobId, prompt, target, files, dropped) {
     finishJobTarget(jobId, provider);
     return;
   }
-  noteJobTarget(jobId, provider, { queued: true, started: false, chatUrl: target.chatUrl || "" });
+  noteJobTarget(jobId, provider, { queued: true, started: false, chatUrl: target.chatUrl || "", prompt, mode: target.mode || "chat", bestText: "" });
   const prev = providerQueues.get(provider) || Promise.resolve();
   // While waiting its turn, keep the card's watchdog fed: it is queued, not
   // lost. The beat stops for good once the target reaches a terminal state
@@ -446,6 +456,64 @@ function failJobTarget(jobId, provider, error) {
   const job = jobs.get(jobId);
   if (!job || !job.left.has(provider) || isTerminal(jobId, provider)) return;
   deliverTerminal({ type: "error", jobId, provider, error, chatUrl: (job.targets && job.targets[provider] && job.targets[provider].chatUrl) || "" });
+}
+
+// Tab reloaded/navigated mid-answer recovery. Gemini (and others) navigate
+// to the new chat's address while answering, which fires tabs.onUpdated
+// "loading" exactly like a reload; Dia may also genuinely reload a
+// background tab. Either way: don't terminal-error. Wait for the page,
+// re-inject helper + stream tee, and ask the content script to re-read the
+// chat and resume polling. Only give up after repeated failed attempts,
+// keeping any partial streamed text.
+const recovering = new Map(); // "jobId:provider" -> { attempts, timer }
+function recoverJobTarget(jobId, provider, tabId) {
+  const key = terminalKey(jobId, provider);
+  const state = recovering.get(key) || { attempts: 0, timer: null, running: false };
+  recovering.set(key, state);
+  if (state.running) return;
+  state.running = true;
+  (async () => {
+    try {
+      while (!isTerminal(jobId, provider)) {
+        const job = jobs.get(jobId);
+        if (!job || !job.left.has(provider)) return;
+        const t = (job.targets && job.targets[provider]) || {};
+        state.attempts += 1;
+        if (state.attempts > 4) {
+          const name = AIRT_PROVIDERS[provider].name;
+          if (t.bestText) {
+            deliverTerminal({ type: "done", jobId, provider, text: t.bestText, media: [], chatUrl: t.chatUrl || "", warning: "The " + name + " tab reloaded while answering, so this may be incomplete. Open the chat there to check." });
+          } else {
+            failJobTarget(jobId, provider, "The " + name + " tab reloaded while it was answering, and Roundtable couldn’t fetch the reply after retrying. Open the chat there to see it.");
+          }
+          return;
+        }
+        deliver({ type: "progress", jobId, provider, status: t.bestText ? "writing" : "sent", text: t.bestText || "", chatUrl: t.chatUrl || "" });
+        await waitForComplete(tabId, 60000);
+        await sleep(1500);
+        if (isTerminal(jobId, provider)) return;
+        const tab = await chrome.tabs.get(tabId).catch(() => null);
+        if (!tab) return; // onRemoved reports the close
+        if (tab.status === "loading") continue;
+        try {
+          await ensureContentScript(tabId, false);
+        } catch (e) {
+          await chrome.scripting.executeScript({ target: { tabId }, files: ["inject.js"] }).catch(() => {});
+          await sleep(1000);
+        }
+        await installStreamTee(tabId, provider);
+        if (isTerminal(jobId, provider)) return;
+        const ack = await chrome.tabs
+          .sendMessage(tabId, { type: "recover", jobId, provider, prompt: t.prompt || "", mode: t.mode || "chat", partialText: t.bestText || "" })
+          .catch(() => null);
+        if (ack && ack.ok) return; // content script owns it now; terminal guard ends us
+        await sleep(2000);
+      }
+    } finally {
+      state.running = false;
+      if (isTerminal(jobId, provider)) recovering.delete(key);
+    }
+  })();
 }
 
 // Site pressed stop. Queued/still-opening targets are cancelled before
@@ -542,7 +610,7 @@ async function runTarget(port, jobId, prompt, target, files, dropped) {
     // Mark started before handing the run over, so a stop pressed in the
     // same instant is forwarded to the tab instead of cancelling a run
     // that is already on its way (tab messages arrive in order).
-    noteJobTarget(jobId, provider, { tabId, started: true, startedAt: Date.now() });
+    noteJobTarget(jobId, provider, { tabId, started: true, startedAt: Date.now(), prompt, mode });
     await chrome.tabs.sendMessage(tabId, { type: "run", jobId, prompt, model: target.model || "Auto", mode, files });
     // The answer itself arrives later via onMessage; the queue slot is held
     // until then by queueRun's caller chain below.
@@ -791,8 +859,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
   deliver(msg);
-  if (msg.chatUrl && msg.provider) {
-    noteJobTarget(msg.jobId, msg.provider, { chatUrl: msg.chatUrl });
+  if (msg.provider) {
+    const job = jobs.get(msg.jobId);
+    const cur = (job && job.targets && job.targets[msg.provider]) || {};
+    const patch = {};
+    if (msg.chatUrl) patch.chatUrl = msg.chatUrl;
+    // Keep the best text seen so far: if the tab reloads, recovery (and any
+    // final partial) starts from this, never from empty.
+    if (typeof msg.text === "string" && msg.text.length > (cur.bestText || "").length) patch.bestText = msg.text;
+    if (Object.keys(patch).length) noteJobTarget(msg.jobId, msg.provider, patch);
   }
 });
 
@@ -1219,9 +1294,11 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   for (const [jobId, job] of Array.from(jobs)) {
     for (const provider of Array.from(job.left)) {
       const t = job.targets && job.targets[provider];
-      // Grace period: the navigation we asked for happens before "started".
-      if (t && t.tabId === tabId && t.started && Date.now() - (t.startedAt || 0) > 2000)
-        failJobTarget(jobId, provider, "The " + AIRT_PROVIDERS[provider].name + " tab reloaded while it was answering, so Roundtable couldn’t fetch the reply. Open the chat there to see it.");
+      // Navigation we asked for happens before "started". After that, a
+      // "loading" is the site navigating to the new chat address (Gemini)
+      // or a genuine reload — recover by re-reading the chat, never by
+      // terminal-erroring while the answer may still be there.
+      if (t && t.tabId === tabId && t.started && !isTerminal(jobId, provider)) recoverJobTarget(jobId, provider, tabId);
     }
   }
 });

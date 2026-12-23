@@ -1906,6 +1906,106 @@ function airtProviderForHost(host) {
     }
   }
 
+  // ---------- Recovery after tab reload/navigation mid-answer ----------
+  // The page reloaded (or the site navigated to the new chat address) while
+  // answering, killing the original run loop. Re-read this chat: find our
+  // prompt's turn, take the reply after it, wait for generating to settle,
+  // and report done/stopped/error exactly like a normal run. Partial
+  // streamed text from before the reload is the floor, never lost.
+  async function recoverRun({ jobId, prompt, mode, partialText }) {
+    if (busy) return; // original run survived (SPA navigation); it owns the job
+    busy = true;
+    const warnings = [];
+    const warn = () => (warnings.length ? warnings.join(" ") : undefined);
+    let stopResolve = null;
+    const matched = () => {
+      const users = userTurns();
+      const last = users.length ? users[users.length - 1] : null;
+      if (last && echoesPrompt(last, prompt)) return true;
+      const text = lastResponseText();
+      if (partialText && text && squash(text).includes(squash(partialText).slice(0, 80))) return true;
+      return false;
+    };
+    activeRun = {
+      jobId, prompt, stopped: false, terminal: false, warnFn: warn,
+      freshFn: () => matched() && replyParts().length > 0,
+      stopPromise: new Promise((r) => (stopResolve = r)), stopResolve,
+      stream: { parsers: new Map(), text: partialText || "", media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
+    };
+    const runState = activeRun;
+    currentPrompt = prompt || "";
+    const beat = setInterval(() => {
+      if (!linked()) clearInterval(beat);
+      else if (!runState.terminal && !runState.stopped) report("progress", { jobId, beat: true });
+    }, 20000);
+    const best = () => betterText(betterText(matched() ? lastResponseText() : "", partialText || ""), runState.stream.text);
+    try {
+      report("progress", { jobId, status: partialText ? "writing" : "sent", text: partialText || "" });
+      // Give the reloaded page time to render the chat and our turn.
+      const found = await waitFor(() => matched() || signedOut(), 90000, 500);
+      if (runState.stopped) throw new Error("Stopped.");
+      if (!found || signedOut()) {
+        if (partialText) {
+          runState.terminal = true;
+          report("done", { jobId, text: partialText, media: [], warning: "The " + P.name + " tab reloaded while answering, so this may be incomplete. Open the chat there to check.", chatUrl: location.href });
+          return;
+        }
+        throw new Error("The " + P.name + " tab reloaded while it was answering, and Roundtable couldn’t find the reply after retrying. Open the chat there to see it.");
+      }
+      const wantsMedia = mode === "image" || mode === "video" || mode === "gif";
+      const deadline = Date.now() + (mode === "video" || mode === "gif" ? 20 : 12) * 60 * 1000;
+      let lastSig = "", stableTicks = 0, emptyTicks = 0, sawGenerating = false;
+      while (Date.now() < deadline && !runState.stopped) {
+        await Promise.race([sleep(1000), runState.stopPromise]);
+        if (runState.stopped) break;
+        const generating = isGenerating();
+        if (generating) sawGenerating = true;
+        const t = best();
+        const media = matched() ? replyMedia() : [];
+        const sig = t + "|" + media.length;
+        if (sig !== lastSig) {
+          lastSig = sig; stableTicks = 0;
+          if (t) report("progress", { jobId, status: "writing", text: t, warning: warn() });
+          continue;
+        }
+        if (!t && !media.length && !generating) {
+          emptyTicks += 1;
+          if (emptyTicks >= (wantsMedia ? 180 : 90)) break;
+          continue;
+        }
+        emptyTicks = 0;
+        if (generating) continue;
+        stableTicks += 1;
+        const need = runState.stream.ended && runState.stream.text ? 1 : sawGenerating ? 3 : 6;
+        if ((replyFinished(lastResponseEl()) && stableTicks >= 1) || stableTicks >= need) break;
+      }
+      const text = best();
+      const raw = mergedRawMedia(runState, matched() ? replyMedia() : []);
+      const media = raw.length ? await packMedia(raw).catch(() => []) : [];
+      if (media.warning) warnings.push(media.warning);
+      if (runState.stopped) {
+        runState.terminal = true;
+        report("stopped", { jobId, text, warning: warn(), media, chatUrl: location.href });
+        return;
+      }
+      if (!text && !media.length)
+        throw new Error("The " + P.name + " tab reloaded while it was answering, and no reply came back. Open the chat there to see it.");
+      runState.terminal = true;
+      report("done", { jobId, text, warning: warn(), media, chatUrl: location.href });
+    } catch (e) {
+      if (!runState.terminal) {
+        runState.terminal = true;
+        if (runState.stopped) report("stopped", { jobId, text: best(), warning: warn(), media: [], chatUrl: location.href });
+        else report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+      }
+    } finally {
+      clearInterval(beat);
+      if (runState.stream.reportTimer) clearTimeout(runState.stream.reportTimer);
+      busy = false;
+      if (activeRun === runState) activeRun = null;
+    }
+  }
+
   // ---------- Past chats ----------
 
   function historyLinks() {
@@ -2300,6 +2400,12 @@ function airtProviderForHost(host) {
     if (msg.type === "run") {
       sendResponse({ ok: true });
       run(msg);
+      return;
+    }
+    if (msg.type === "recover") {
+      // Ack even when busy: the original run survived navigation and owns it.
+      sendResponse({ ok: true, recovering: !busy });
+      if (!busy) recoverRun(msg);
       return;
     }
     if (msg.type === "stop") {

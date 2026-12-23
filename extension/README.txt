@@ -1,4 +1,4 @@
-Roundtable Bridge 0.13.0 (desktop Dia, Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.13.1 (desktop Dia, Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -17,6 +17,12 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.13.1
+  Recovery     If an AI tab reloads or navigates while answering (Gemini does
+               this when a new chat gets its address), Roundtable now waits,
+               re-reads the chat and resumes fetching instead of giving up.
+               Partial streamed text is kept either way.
 
 New in 0.13.0
   Streaming    Replies stream in as the AI writes them, read from the site's
