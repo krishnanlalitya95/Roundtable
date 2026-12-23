@@ -1,4 +1,4 @@
-Roundtable Bridge 0.13.4 (desktop Dia, Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.14.0 (desktop Dia, Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -17,6 +17,13 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.14.0
+  Projects     New chats start inside a "Roundtable" project on each AI
+               where supported (ChatGPT/Claude projects; Gemini skill
+               invoked per chat; Muse plain). Best effort: if a project
+               can't be opened, the chat is plain and the card says so.
+               Existing chats never move. Toggle in Roundtable Settings.
 
 New in 0.13.4
   Image mode   Gemini's raw protocol payload no longer leaks into the card

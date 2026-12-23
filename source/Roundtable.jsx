@@ -35,6 +35,7 @@ import {
     fetchSyncMedia,
     syncMediaPath,
 } from "./projects.js"
+import { findDuplicate } from "./dedupe.js"
 const PROVIDERS = [
     {
         id: "claude",
@@ -474,7 +475,7 @@ function mergeResult(cur, patch) {
     if (isProtocolJunk(cur.text)) cur = { ...cur, text: "" }
     if (!isTerminal(cur.status)) {
         const next = { ...cur, ...patch }
-        ;["text", "media", "chatUrl", "citations"].forEach((k) => {
+        ;["text", "media", "chatUrl", "citations", "projectHome"].forEach((k) => {
             if (patch && patch[k] === undefined && cur[k] !== undefined) next[k] = cur[k]
         })
         return next
@@ -483,7 +484,7 @@ function mergeResult(cur, patch) {
     let changed = false
     Object.keys(patch || {}).forEach((k) => {
         if (k === "status" || k === "text" || k === "error" || k === "heardAt") return
-        if ((k === "warning" || k === "media" || k === "chatUrl" || k === "citations") && patch[k] === undefined) return
+        if ((k === "warning" || k === "media" || k === "chatUrl" || k === "citations" || k === "projectHome") && patch[k] === undefined) return
         next[k] = patch[k]
         changed = true
     })
@@ -830,6 +831,9 @@ class Relay {
     const keysRef = useRef({})
     const [extVersion, setExtVersion] = useState("")
     const [managedWin, setManagedWin] = useState(false) // Bridge keeps AI tabs in one unfocused window (off until read back)
+    const [providerProjectsOn, setProviderProjectsOn] = useState(true) // new chats start in a Roundtable project on each AI
+    const [providerHomes, setProviderHomes] = useState({}) // provider -> {status:"project"|"plain", url, at}
+    const [dedupeAsk, setDedupeAsk] = useState(null) // {match, body} asked-before prompt above composer
     const [siteState, setSiteState] = useState({}) // AI id -> "ready", "signin", "closed" or "unknown"
     // Projects keep a log (ROUNDTABLE.md) that every AI is given as context.
     const [projects, setProjects] = useState([])
@@ -1100,6 +1104,8 @@ class Relay {
         }
         if (s.deleted && typeof s.deleted === "object") setDeleted({ chats: s.deleted.chats || {}, projects: s.deleted.projects || {}, runs: s.deleted.runs || {} })
         if (typeof s.hostMode === "boolean") setHostMode(s.hostMode)
+        if (typeof s.providerProjectsOn === "boolean") setProviderProjectsOn(s.providerProjectsOn)
+        if (s.providerHomes && typeof s.providerHomes === "object") setProviderHomes(s.providerHomes)
         if (s.mode && MODES.some((m) => m.id === s.mode)) setMode(s.mode)
         if (s.modePicks && typeof s.modePicks === "object") setModePicks(s.modePicks)
         setLoaded(true)
@@ -1153,6 +1159,8 @@ class Relay {
             runs: keep,
             relayCfg,
             hostMode,
+            providerProjectsOn,
+            providerHomes,
             mode,
             modePicks,
             projects,
@@ -1190,6 +1198,8 @@ class Relay {
         runs,
         relayCfg,
         hostMode,
+        providerProjectsOn,
+        providerHomes,
         mode,
         modePicks,
         projects,
@@ -1293,9 +1303,21 @@ class Relay {
             }),
         )
     }, [])
+    const noteProviderHome = useCallback((provider, home) => {
+        if (!provider || !home || typeof home !== "object") return
+        const status = home.status === "project" ? "project" : home.status === "plain" ? "plain" : ""
+        if (!status) return
+        const url = typeof home.url === "string" ? chatLink(home.url, provider) : ""
+        setProviderHomes((prev) => {
+            const cur = prev[provider] || {}
+            if (cur.status === status && (cur.url || "") === (url || cur.url || "")) return prev
+            return { ...prev, [provider]: { status, url: url || cur.url || "", at: Date.now() } }
+        })
+    }, [])
     const onMessage = useCallback(
         (msg) => {
             if (!msg || !msg.type) return
+            if (msg.provider && msg.projectHome) noteProviderHome(msg.provider, msg.projectHome)
             if (msg.type === "hello") {
                 connRef.current = "connected"
                 setConn("connected")
@@ -1314,6 +1336,7 @@ class Relay {
                 if (msg.text) patch.text = msg.text
                 if (msg.warning) patch.warning = msg.warning
                 if (typeof msg.chatUrl === "string" && msg.chatUrl) patch.chatUrl = msg.chatUrl
+                if (msg.projectHome) patch.projectHome = msg.projectHome
                 updateResult(msg.jobId, msg.provider, patch)
             } else if (msg.type === "done" || msg.type === "stopped") {
                 const media = Array.isArray(msg.media)
@@ -1334,6 +1357,7 @@ class Relay {
                         // already shown); a sent list replaces, [] clears.
                         citations: cleanCitations(msg.citations),
                         chatUrl: typeof msg.chatUrl === "string" ? msg.chatUrl : undefined,
+                    projectHome: msg.projectHome || undefined,
                     })
                 } else {
                     // Stopped keeps whatever partial answer already streamed in:
@@ -1344,6 +1368,7 @@ class Relay {
                     if (media && media.length) patch.media = media
                     if (Array.isArray(msg.citations)) patch.citations = cleanCitations(msg.citations)
                     if (typeof msg.chatUrl === "string" && msg.chatUrl) patch.chatUrl = msg.chatUrl
+                    if (msg.projectHome) patch.projectHome = msg.projectHome
                     updateResult(msg.jobId, msg.provider, patch)
                 }
             } else if (msg.type === "error") {
@@ -1352,13 +1377,14 @@ class Relay {
                     heardAt: Date.now(),
                     error: msg.error,
                     chatUrl: typeof msg.chatUrl === "string" ? msg.chatUrl : undefined,
+                        projectHome: msg.projectHome || undefined,
                 })
             } else if (msg.type === "reply" && msg.reqId) {
                 const done = pendingRef.current[msg.reqId]
                 if (done) done(msg)
             }
         },
-        [updateResult],
+        [updateResult, noteProviderHome],
     )
     const connect = useCallback(() => {
         if (typeof window === "undefined") return
@@ -1585,6 +1611,7 @@ class Relay {
                             model: modelFor(t),
                             seen: seenAt[t],
                             contextNote: perTarget && perTarget[t] ? perTarget[t].contextNote : undefined,
+                            projectHomePlanned: !!(perTarget && perTarget[t] && perTarget[t].projectHome && perTarget[t].projectHome.enabled && perTarget[t].newChat),
                             throughAt: opts && opts.through ? opts.through[t] : undefined,
                             plannedAt: (opts && opts.plannedAt) || undefined,
                         }
@@ -1667,6 +1694,7 @@ class Relay {
                                 model: modelFor(t),
                                 newChat: perTarget[t].newChat,
                                 chatUrl: perTarget[t].chatUrl,
+                                projectHome: perTarget[t].projectHome || undefined,
                                 homeUrl: homeUrls[t] || "",
                                 mode: runMode,
                             },
@@ -1727,6 +1755,8 @@ class Relay {
                                           prompt: perTarget[t].prompt,
                                           newChat: !!perTarget[t].newChat,
                                           chatUrl: perTarget[t].chatUrl || "",
+                                          contextNote: perTarget[t].contextNote || "",
+                                          projectHome: perTarget[t].projectHome || undefined,
                                       },
                                   ]),
                               )
@@ -1826,6 +1856,15 @@ class Relay {
                                           prompt: m.perTarget[t].prompt,
                                           newChat: !!m.perTarget[t].newChat,
                                           chatUrl: typeof m.perTarget[t].chatUrl === "string" ? m.perTarget[t].chatUrl : "",
+                                          contextNote: typeof m.perTarget[t].contextNote === "string" ? m.perTarget[t].contextNote : undefined,
+                                          projectHome:
+                                              m.perTarget[t].projectHome && typeof m.perTarget[t].projectHome === "object"
+                                                  ? {
+                                                        enabled: !!m.perTarget[t].projectHome.enabled,
+                                                        url: typeof m.perTarget[t].projectHome.url === "string" ? m.perTarget[t].projectHome.url.slice(0, 500) : "",
+                                                        brief: typeof m.perTarget[t].projectHome.brief === "string" ? m.perTarget[t].projectHome.brief.slice(0, 900) : "",
+                                                    }
+                                                  : undefined,
                                       },
                                   ]),
                           )
@@ -1932,10 +1971,10 @@ class Relay {
                     resetResultForFetch(m.id, m.provider)
                 }
                 delete sentRef.current[m.id + ":" + m.provider] // force the writing state back to the phone
-                if (!newerOrSame(extVersion, "0.13.4")) {
+                if (!newerOrSame(extVersion, "0.14.0")) {
                     updateResult(m.id, m.provider, {
                         status: "error",
-                        error: "Update Roundtable Bridge on this Mac to 0.13.4 to fetch again.",
+                        error: "Update Roundtable Bridge on this Mac to 0.14.0 to fetch again.",
                     })
                     return
                 }
@@ -1979,6 +2018,7 @@ class Relay {
                 if (m.hostId) noteHost(m.hostId, typeof m.hostName === "string" ? m.hostName : undefined)
                 ackedRef.current.add(m.id)
                 if (m.t === "res" && typeof m.provider === "string" && NAME[m.provider]) {
+                    if (m.projectHome) noteProviderHome(m.provider, m.projectHome)
                     if (m.fetching) resetResultForFetch(m.id, m.provider)
                     updateResult(m.id, m.provider, {
                         status: m.status,
@@ -1989,6 +2029,7 @@ class Relay {
                         error: m.error || undefined,
                         citations: cleanCitations(m.citations),
                         chatUrl: typeof m.chatUrl === "string" && m.chatUrl ? m.chatUrl : undefined,
+                        projectHome: m.projectHome && typeof m.projectHome === "object" ? m.projectHome : undefined,
                         media: Array.isArray(m.media) && m.media.length ? m.media : undefined,
                         heardAt: Date.now(),
                     })
@@ -2038,6 +2079,8 @@ class Relay {
                         ":" +
                         (r.chatUrl || "") +
                         ":" +
+                        (r.projectHome ? r.projectHome.status + (r.projectHome.url || "") : "") +
+                        ":" +
                         (r.citations || []).map((c) => c.url).join(",") +
                         ":" +
                         media.map((x) => x.kind + x.name + x.url + (x.data ? x.data.length : 0)).join(",")
@@ -2064,6 +2107,7 @@ class Relay {
                         error: r.error,
                         citations: cleanCitations(r.citations),
                         chatUrl: r.chatUrl || undefined,
+                        projectHome: r.projectHome || undefined,
                         media: media.length ? media : undefined,
                     })
                 })
@@ -2101,7 +2145,7 @@ class Relay {
             : NAME[id] + " is signed out. Click to open it and sign in."
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.13.4")
+    const hasNew = newerOrSame(extVersion, "0.14.0")
     const reachable = conn === "connected" || (isRemote && relayState === "open" && macOnline)
     const canSend = reachable && !preparing && filesPending === 0 && (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
@@ -2246,8 +2290,8 @@ class Relay {
         const relayHostOnline = !!relayHostId && onlineHosts.some((h) => h.id === relayHostId)
         const local = !!portRef.current && conn === "connected"
         const viaRelay = !local && !!relay && relay.joined && relayState === "open" && relayHostOnline
-        if (local && !newerOrSame(extVersion, "0.13.4")) {
-            note("Update Roundtable Bridge to 0.13.4 to fetch again.")
+        if (local && !newerOrSame(extVersion, "0.14.0")) {
+            note("Update Roundtable Bridge to 0.14.0 to fetch again.")
             return
         }
         if (!local && !viaRelay) {
@@ -2667,6 +2711,11 @@ class Relay {
             let logCtx = ""
             let transcript = ""
             let contextNote = "Context: current request only"
+            // Provider project home: a known Roundtable project on that AI
+            // already carries the brief, so the preamble can be shorter.
+            // Unknown/first time keeps full context (fallback-safe).
+            const homeKnown = providerProjectsOn && !resume && providerHomes[t] && providerHomes[t].status === "project"
+            const homeUrlKnown = chatLink(homeUrls[t], t) || (providerHomes[t] && chatLink(providerHomes[t].url, t)) || ""
             if (mediaMode) {
                 const brief = proj && proj.brief ? proj.brief.replace(/\s+/g, " ").trim().slice(0, 300) : ""
                 if (brief) logCtx = "Project note (background only): " + brief
@@ -2675,15 +2724,16 @@ class Relay {
                 contextNote = "Context: " + (transcript ? "last turn + " : "") + (brief ? "project note" : "image brief only")
             } else {
                 const seenCount = site && typeof site.seen === "number" ? site.seen : count
-                logCtx = proj ? contextFor(proj.log, resume ? seenCount : null, Math.round((resume ? 2500 : 3500) * scale)) : ""
-                const transcriptLimit = Math.round((proj ? (resume ? 5000 : 6000) : resume ? 5000 : 8000) * scale)
+                logCtx = proj ? contextFor(proj.log, resume ? seenCount : null, Math.round((resume ? 2500 : homeKnown ? 1500 : 3500) * scale)) : ""
+                const transcriptLimit = Math.round((proj ? (resume ? 5000 : homeKnown ? 3000 : 6000) : resume ? 5000 : homeKnown ? 4000 : 8000) * scale)
                 transcript = resume
                     ? missing.length
                         ? chatContext(missing, { limit: transcriptLimit, title: ch && ch.title, mode: runMode, delta: true, forProvider: t })
                         : ""
                     : chatContext(history, { limit: transcriptLimit, title: ch && ch.title, mode: runMode, forProvider: t })
                 const bits = []
-                if (resume) bits.push("continuing its chat")
+                if (resume) bits.push(site && site.projectHome === "project" ? "in Roundtable project · continuing" : "continuing its chat")
+                else if (providerProjectsOn) bits.push("in Roundtable project · fresh")
                 if (logCtx) bits.push(proj ? "project log" : "log")
                 if (transcript) bits.push((resume ? missing.length : history.length) + " turn" + ((resume ? missing.length : history.length) === 1 ? "" : "s"))
                 contextNote = "Context: " + (bits.length ? bits.join(" · ") : "current request only")
@@ -2694,6 +2744,13 @@ class Relay {
                 chatUrl: resume ? url : "",
                 newChat: !resume,
                 contextNote,
+                projectHome: {
+                    enabled: !!providerProjectsOn,
+                    url: homeUrlKnown,
+                    brief:
+                        "Roundtable personal workspace. Answer only the current request. Background context will be labelled; do not merge unrelated items." +
+                        (proj && proj.brief ? " Project: " + proj.name + ". " + proj.brief.replace(/\s+/g, " ").trim().slice(0, 500) : ""),
+                },
             }
             seen[t] = count
             through[t] = typeof o.throughAt === "number" ? o.throughAt : plannedAt
@@ -2841,8 +2898,7 @@ class Relay {
         ready.forEach((item) => executeSend(item))
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [runs])
-    const send = () => {
-        if (!canSend) return
+    const doSend = () => {
         const body = prompt.trim() || "Please look at the attached file" + (files.length > 1 ? "s." : ".")
         const ch = chat || newChatFor(project ? project.id : "", body)
         const item = {
@@ -2863,6 +2919,21 @@ class Relay {
         if (promptRef.current === prompt) setPrompt("")
         setFiles([])
         setFileNote("")
+        setDedupeAsk(null)
+    }
+    const send = () => {
+        if (!canSend) return
+        const body = prompt.trim()
+        // Asked before? Only for a real typed question, only against other
+        // chats; same-chat follow-ups are exempt inside findDuplicate.
+        if (body) {
+            const match = findDuplicate(body, runsRef.current, chatsRef.current, chat ? chat.id : "")
+            if (match) {
+                setDedupeAsk({ match, body })
+                return
+            }
+        }
+        doSend()
     }
     const runContext = (run) => {
         const ch = chatsRef.current.find((c) => c.id === run.threadId) || null
@@ -3058,7 +3129,7 @@ class Relay {
                 // (progress, done or error), so the next question resumes it.
                 const terminal = isTerminal(r.status)
                 if (run.threadId && (terminal || r.chatUrl)) {
-                    const key = r.status + ":" + (r.chatUrl || "") + ":" + (r.plannedAt || run.at)
+                    const key = r.status + ":" + (r.chatUrl || "") + ":" + (r.plannedAt || run.at) + ":" + (r.projectHome ? r.projectHome.status : "")
                     if (r.siteSavedKey !== key) {
                         const url = chatLink(r.chatUrl, t)
                         const planned = r.plannedAt || run.at || 0
@@ -3075,11 +3146,12 @@ class Relay {
                                         ? Math.max(prev.throughAt || 0, r.throughAt)
                                         : r.throughAt
                                     : prev.throughAt || 0
-                            if (nextUrl === (prev.url || "") && seen === (prev.seen || 0) && throughAt === (prev.throughAt || 0))
+                            const homeStatus = r.projectHome && r.projectHome.status ? r.projectHome.status : prev.projectHome || ""
+                            if (nextUrl === (prev.url || "") && seen === (prev.seen || 0) && throughAt === (prev.throughAt || 0) && homeStatus === (prev.projectHome || ""))
                                 return c
                             return {
                                 ...c,
-                                site: { ...(c.site || {}), [t]: { url: nextUrl, seen, throughAt, updatedAt: planned } },
+                                site: { ...(c.site || {}), [t]: { url: nextUrl, seen, throughAt, updatedAt: planned, projectHome: homeStatus } },
                             }
                         })
                         updateResult(run.id, t, { siteSaved: true, siteSavedKey: key })
@@ -3521,6 +3593,7 @@ class Relay {
                         </span>
                     )}
                     {r.contextNote && <span style={{ color: C.faint }} title="What context this AI was sent with your request">{"· " + r.contextNote.replace(/^Context: /, "")}</span>}
+                    {r.projectHome && r.projectHome.status === "plain" && <span style={{ color: C.faint }}>{"· plain chat (project unavailable)"}</span>}
                     {run.projectId && r.status === "done" && (
                         <span style={{ color: r.logError ? C.muted : C.faint }}>
                             {r.logError
@@ -4765,7 +4838,7 @@ class Relay {
                     ? " From your phone, checks run on " + effectiveHost.name + "."
                     : !canCheckConnectors &&
                       (conn === "connected"
-                          ? " Update Roundtable Bridge to 0.13.4 to check them from here."
+                          ? " Update Roundtable Bridge to 0.14.0 to check them from here."
                           : " Connect Roundtable Bridge, or wait for your Mac, to check them from here.")}
             </div>
             {PROVIDERS.map((p) => {
@@ -5269,9 +5342,44 @@ class Relay {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.13.4 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.14.0 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
+                                </div>
+                            )}
+                            {dedupeAsk && (
+                                <div role="status" style={{ padding: "8px 10px", borderRadius: 16, background: C.raised, display: "flex", flexDirection: "column", gap: 6 }}>
+                                    <div style={{ fontSize: 13, color: C.text, lineHeight: 1.5 }}>
+                                        {"Asked before" +
+                                            (dedupeAsk.match.run.at ? " on " + new Date(dedupeAsk.match.run.at).toLocaleDateString([], { day: "numeric", month: "short" }) : "") +
+                                            (dedupeAsk.match.chat ? " in \u201c" + dedupeAsk.match.chat.title + "\u201d" : "") +
+                                            (dedupeAsk.match.kind === "near" ? " (similar question)" : "") +
+                                            "."}
+                                    </div>
+                                    {dedupeAsk.match.preview && (
+                                        <div style={{ fontSize: 12, color: C.muted, lineHeight: 1.5 }}>{dedupeAsk.match.preview + (dedupeAsk.match.preview.length >= 220 ? "…" : "")}</div>
+                                    )}
+                                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                                        {dedupeAsk.match.chat && (
+                                            <button
+                                                className="airt-btn"
+                                                style={smallBtn}
+                                                onClick={() => {
+                                                    openChat(dedupeAsk.match.chat)
+                                                    setPrompt("")
+                                                    setDedupeAsk(null)
+                                                }}
+                                            >
+                                                Open that chat
+                                            </button>
+                                        )}
+                                        <button className="airt-btn" style={smallBtn} onClick={() => doSend()}>
+                                            Ask again fresh
+                                        </button>
+                                        <button className="airt-btn" style={smallBtn} onClick={() => setDedupeAsk(null)}>
+                                            Cancel
+                                        </button>
+                                    </div>
                                 </div>
                             )}
                             {activeTargets.length > 0 && (() => {
@@ -5279,7 +5387,14 @@ class Relay {
                                 const detail = activeTargets.map((t) => {
                                     const site = chat && chat.site ? chat.site[t] : null
                                     const resume = !!(site && chatLink(site.url, t))
-                                    return NAME[t] + ": " + (media ? "brief only" : resume ? "continuing its chat" + (project ? " + new log entries" : "") : project ? "project log + chat so far" : chat ? "chat so far" : "fresh")
+                                    const homeBit = resume
+                                        ? site && site.projectHome === "project"
+                                            ? "in Roundtable project · continuing"
+                                            : "continuing its chat"
+                                        : providerProjectsOn
+                                          ? "in Roundtable project · fresh"
+                                          : "fresh"
+                                    return NAME[t] + ": " + (media ? homeBit + " · brief only" : resume ? homeBit + (project ? " + new log entries" : "") : homeBit + (project ? " · project log + chat so far" : chat ? " · chat so far" : ""))
                                 })
                                 return (
                                     <div style={{ padding: "0 4px" }}>
@@ -5297,7 +5412,10 @@ class Relay {
                                 value={prompt}
                                 onFocus={() => setComposerFocus(true)}
                                 onBlur={() => setComposerFocus(false)}
-                                onChange={(e) => setPrompt(e.target.value)}
+                                onChange={(e) => {
+                                    setPrompt(e.target.value)
+                                    if (dedupeAsk) setDedupeAsk(null)
+                                }}
                                 onPaste={(e) => {
                                     const fl = e.clipboardData && e.clipboardData.files
                                     if (fl && fl.length) {
@@ -5573,8 +5691,8 @@ class Relay {
                                 lineHeight: 1.5,
                             }}
                         >
-                            Paste a project link for each AI (a Claude project, a ChatGPT project, a Gemini Gem, a Muse goal). New chats
-                            start inside it. Leave empty for a normal new chat.
+                            Optional: paste a project link for each AI (a Claude project, a ChatGPT project, a Gemini Gem). New chats
+                            start inside it. Leave empty and Roundtable finds or creates its own “Roundtable” project where the AI supports one.
                         </div>
                     </div>
                     {PROVIDERS.map((p) => (
@@ -5646,6 +5764,18 @@ class Relay {
                             AI tabs
                         </div>
                         <Toggle
+                            label="Keep chats in a Roundtable project on each AI"
+                            on={providerProjectsOn}
+                            onChange={setProviderProjectsOn}
+                            hint="New chats only — existing chats never move. If a project can't be opened, Roundtable uses a plain chat and says so."
+                        />
+                        <div style={{ color: C.muted, fontSize: 12, lineHeight: 1.5 }}>
+                            {PROVIDERS.map((p) => {
+                                const h = providerHomes[p.id]
+                                return NAME[p.id] + ": " + (homeUrls[p.id] ? "start link set" : h ? (h.status === "project" ? "Roundtable project" : "plain chat (project unavailable)") : "not set up yet")
+                            }).join("  ·  ")}
+                        </div>
+                        <Toggle
                             label="Keep AI tabs in one window"
                             on={managedWin}
                             onChange={setManagedWindow}
@@ -5654,7 +5784,7 @@ class Relay {
                                 conn !== "connected"
                                     ? "Needs Roundtable Bridge on this computer"
                                     : !hasNew
-                                      ? "Update Roundtable Bridge to 0.13.4 to use this"
+                                      ? "Update Roundtable Bridge to 0.14.0 to use this"
                                       : "AI tabs stay together in one window that opens without taking focus"
                             }
                         />
@@ -5662,7 +5792,7 @@ class Relay {
                             {conn !== "connected"
                                 ? "Needs Roundtable Bridge on this computer. On your phone, this is set on each Mac."
                                 : !hasNew
-                                  ? "Update Roundtable Bridge to 0.13.4 to use this."
+                                  ? "Update Roundtable Bridge to 0.14.0 to use this."
                                   : "Claude, ChatGPT, Gemini and Muse tabs stay together in one separate window that opens without taking focus, so Roundtable stays in front while they answer."}
                         </div>
                     </div>

@@ -259,3 +259,42 @@ function airtProviderForHost(host) {
   }
   return null;
 }
+
+// Provider project containers (Dec 2026 research): ChatGPT + Claude have true
+// named projects; Gemini Gems were removed for personal accounts (Skills
+// replaced them — standing instructions, no chat container, invoked per chat);
+// Muse has no deterministic project container. Label-first selectors only.
+AIRT_PROVIDERS.chatgpt.project = {
+  kind: "project",
+  listUrl: "https://chatgpt.com/",
+  linkPattern: "^/g/g-p-[A-Za-z0-9-]+(/project)?$",
+  createLabels: ["New project"],
+  nameHints: ["project name", "name"],
+  submitLabels: ["Create project", "Create"],
+  memoryLabels: ["Project-only memory"],
+  instructionsLabels: ["Project settings", "Instructions"],
+  saveLabels: ["Save", "Done"],
+};
+AIRT_PROVIDERS.claude.project = {
+  kind: "project",
+  listUrl: "https://claude.ai/projects",
+  linkPattern: "^/project/[A-Za-z0-9-]+$",
+  createLabels: ["New Project", "New project"],
+  nameHints: ["what are you working on", "project name", "name"],
+  descHints: ["what are you trying to achieve", "description"],
+  submitLabels: ["Create project", "Create"],
+  instructionsLabels: ["Set project instructions", "Add instructions", "Instructions"],
+  saveLabels: ["Save instructions", "Save"],
+};
+AIRT_PROVIDERS.gemini.project = {
+  kind: "skill",
+  listUrl: "https://gemini.google.com/customize/skills",
+  linkPattern: "^/(u/\\d+/)?gem/[A-Za-z0-9-]+$",
+  createLabels: ["Create"],
+  createManualLabels: ["Create manually", "Manual"],
+  nameHints: ["name"],
+  descHints: ["description"],
+  submitLabels: ["Create", "Save"],
+  invoke: "roundtable",
+};
+AIRT_PROVIDERS.muse.project = { kind: "none" };

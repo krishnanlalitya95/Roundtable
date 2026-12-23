@@ -1,4 +1,4 @@
-importScripts("providers.js", "stream.js");
+importScripts("providers.js", "stream.js", "project-home.js");
 
 // jobId -> { port, left:Set<provider>, targets:{provider:{tabId,started,chatUrl}} }
 // Port may be null (page closed/reconnected, worker restarted): the job is
@@ -66,6 +66,10 @@ function broadcast(msg) {
 // by jobId, so the right one picks it up and the rest ignore it.
 function deliver(msg) {
   const job = msg.jobId ? jobs.get(msg.jobId) : null;
+  if (job && msg.provider && !msg.projectHome) {
+    const t = job.targets && job.targets[msg.provider];
+    if (t && t.projectHome) msg = { ...msg, projectHome: t.projectHome };
+  }
   if (job && job.port) send(job.port, msg);
   else broadcast(msg);
 }
@@ -260,6 +264,103 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl, fetch: isFetch
   return tab.id;
 }
 
+
+// ---------- Provider project home (best effort, never blocks) ----------
+// New chats start inside a "Roundtable" project where the AI supports one.
+// Cache lives in extension storage; the site also remembers status/URL.
+// Any failure -> plain new chat, labelled, answer still sent.
+async function getProviderHomes() {
+  try {
+    const { rtProviderHomes } = await chrome.storage.sync.get("rtProviderHomes");
+    return rtProviderHomes && typeof rtProviderHomes === "object" ? rtProviderHomes : {};
+  } catch (e) {
+    return {};
+  }
+}
+async function setProviderHome(provider, home) {
+  try {
+    const all = await getProviderHomes();
+    all[provider] = { ...home, at: Date.now() };
+    await chrome.storage.sync.set({ rtProviderHomes: all });
+  } catch (e) {}
+}
+async function ensureProviderProject(port, jobId, tabId, provider, target) {
+  const cfg = (AIRT_PROVIDERS[provider] && AIRT_PROVIDERS[provider].project) || { kind: "none" };
+  const want = target.projectHome || {};
+  const homes = await getProviderHomes();
+  const cached = homes[provider] || {};
+  const decision = RTProjectHome.decide({
+    enabled: !!want.enabled,
+    newChat: true,
+    kind: cfg.kind,
+    cachedUrl: cached.status === "project" ? cached.url : "",
+    homeUrl: target.homeUrl && sameSite(target.homeUrl, provider) ? target.homeUrl : "",
+  });
+  if (decision.action === "skip") return { tabId, home: null };
+  const finish = async (raw, nextTabId) => {
+    const home = RTProjectHome.classify(raw);
+    if (home.status === "project" && home.url && sameSite(home.url, provider)) await setProviderHome(provider, home);
+    noteJobTarget(jobId, provider, { projectHome: home });
+    deliver({ type: "progress", jobId, provider, status: "opening", text: "", chatUrl: target.chatUrl || "", projectHome: home });
+    return { tabId: nextTabId || tabId, home };
+  };
+  try {
+    if (decision.action === "plain") {
+      const plainTab = await ensureTab(provider, { newChat: true, homeUrl: "" });
+      return finish({ status: "plain", reason: decision.reason }, plainTab);
+    }
+    // Open cached/manual project URL first when we have one and aren't there.
+    let current = await chrome.tabs.get(tabId).catch(() => null);
+    const startUrl = decision.action === "open-cached" ? decision.url : want.url && sameSite(want.url, provider) ? want.url : "";
+    if (startUrl && current && stripUrl(current.url) !== stripUrl(startUrl)) {
+      await chrome.tabs.update(tabId, { url: startUrl });
+      await sleep(500);
+      await waitForComplete(tabId, 30000);
+      await sleep(1500);
+    }
+    for (let round = 0; round < 3; round++) {
+      if (isTerminal(jobId, provider)) return { tabId, home: null };
+      await ensureContentScript(tabId, false).catch(async () => {
+        await chrome.scripting.executeScript({ target: { tabId }, files: ["inject.js"] }).catch(() => {});
+        await sleep(800);
+      });
+      const res = await Promise.race([
+        chrome.tabs
+          .sendMessage(tabId, {
+            type: "projectHome",
+            brief: String(want.brief || "").slice(0, 900),
+            cachedUrl: startUrl || cached.url || "",
+            setInstructions: !cached.instructionsSet,
+          })
+          .catch(() => null),
+        new Promise((r) => setTimeout(() => r(null), 20000)),
+      ]);
+      const data = res && res.data;
+      if (data && data.status === "navigate" && sameSite(data.url, provider)) {
+        await chrome.tabs.update(tabId, { url: data.url });
+        await sleep(500);
+        await waitForComplete(tabId, 30000);
+        await sleep(1500);
+        continue;
+      }
+      if (data && data.status === "project") {
+        // Gemini skill: creation leaves us on the skills page; the chat
+        // itself starts on a fresh Gemini chat with /roundtable invoked.
+        if (cfg.kind === "skill") {
+          const chatTab = await ensureTab(provider, { newChat: true, homeUrl: "" });
+          return finish({ ...data, instructionsSet: true }, chatTab);
+        }
+        return finish({ ...data, instructionsSet: true }, tabId);
+      }
+      break;
+    }
+  } catch (e) {
+    /* fall through to plain */
+  }
+  const plainTab = await ensureTab(provider, { newChat: true, homeUrl: "" }).catch(() => tabId);
+  return finish({ status: "plain", reason: "project unavailable" }, plainTab);
+}
+
 // Keeps Chrome from unloading an AI tab that's waiting in the background.
 function keepTab(tabId) {
   chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
@@ -399,7 +500,7 @@ function queueRun(port, jobId, prompt, target, files, dropped) {
     finishJobTarget(jobId, provider);
     return;
   }
-  noteJobTarget(jobId, provider, { queued: true, started: false, chatUrl: target.chatUrl || "", prompt, mode: target.mode || "chat", bestText: "" });
+  noteJobTarget(jobId, provider, { queued: true, started: false, chatUrl: target.chatUrl || "", prompt, mode: target.mode || "chat", bestText: "", projectHomePlanned: !!(target.projectHome && target.projectHome.enabled) });
   const prev = providerQueues.get(provider) || Promise.resolve();
   // While waiting its turn, keep the card's watchdog fed: it is queued, not
   // lost. The beat stops for good once the target reaches a terminal state
@@ -685,8 +786,18 @@ async function runTarget(port, jobId, prompt, target, files, dropped) {
       chatUrl: target.chatUrl || "",
     });
     // A new chat for files and generation modes, so tool and attachment state starts clean.
-    const tabId = await ensureTab(provider, { ...target, newChat: target.newChat || mode !== "chat" || files.length > 0 });
+    const effectiveNewChat = target.newChat || mode !== "chat" || files.length > 0;
+    let tabId = await ensureTab(provider, { ...target, newChat: effectiveNewChat });
     if (isTerminal(jobId, provider)) return;
+    // Provider project home for new chats only; continuing chats untouched.
+    // Best effort: failure lands in a plain chat, labelled, never blocked.
+    let projectInvoke = "";
+    if (effectiveNewChat && target.projectHome && target.projectHome.enabled) {
+      const placed = await ensureProviderProject(port, jobId, tabId, provider, target);
+      tabId = placed.tabId;
+      if (placed.home && placed.home.status === "project") projectInvoke = placed.home.invoke || "";
+      if (isTerminal(jobId, provider)) return;
+    }
     keepTab(tabId);
     noteJobTarget(jobId, provider, { tabId, started: false, chatUrl: target.chatUrl || "" });
     const ping = await ensureContentScript(tabId);
@@ -720,7 +831,7 @@ async function runTarget(port, jobId, prompt, target, files, dropped) {
     // same instant is forwarded to the tab instead of cancelling a run
     // that is already on its way (tab messages arrive in order).
     noteJobTarget(jobId, provider, { tabId, started: true, startedAt: Date.now(), prompt, mode });
-    await chrome.tabs.sendMessage(tabId, { type: "run", jobId, prompt, model: target.model || "Auto", mode, files });
+    await chrome.tabs.sendMessage(tabId, { type: "run", jobId, prompt, model: target.model || "Auto", mode, files, projectInvoke });
     // The answer itself arrives later via onMessage; the queue slot is held
     // until then by queueRun's caller chain below.
     await waitJobDone(jobId, provider);
@@ -872,7 +983,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       // The page's sign of life: answering it keeps this worker awake while Roundtable is open.
       send(port, { type: "pong" });
     } else if (msg.type === "hello") {
-      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites", "beat", "check", "ping", "stream", "stop", "health", "managedWindow", "fetch", "citations"] });
+      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites", "beat", "check", "ping", "stream", "stop", "health", "managedWindow", "fetch", "citations", "providerProjects"] });
       holdAiTabs();
     } else if (msg.type === "run" && msg.jobId && typeof msg.prompt === "string") {
       const targets = Array.isArray(msg.targets) ? msg.targets : [];
@@ -972,6 +1083,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (typeof msg.text === "string" && msg.text && typeof RTStream !== "undefined" && RTStream.isProtocolJunk && RTStream.isProtocolJunk(msg.text))
     msg = { ...msg, text: "" };
   deliver(msg);
+  if (msg.provider && msg.projectHome) noteJobTarget(msg.jobId, msg.provider, { projectHome: RTProjectHome.classify(msg.projectHome) });
   if (msg.provider) {
     const job = jobs.get(msg.jobId);
     const cur = (job && job.targets && job.targets[msg.provider]) || {};

@@ -7,7 +7,7 @@ Live at https://theroundtable.space
 - `source/Roundtable.jsx`: the Roundtable page. `source/projects.js`: projects and their GitHub log.
   `source/main.tsx`: which models each AI offers. Rebuild with `source/build.sh`.
 - `brand/`: the Roundtable Block mark — four dots in a square, Iris ramp (SVG and PNG icons)
-- `extension/`: Roundtable Bridge 0.13.3 (ID lljgobmdnpkllpmfahfccdbnkjemecik); load unpacked in Dia / Chrome extensions
+- `extension/`: Roundtable Bridge 0.14.0 (ID lljgobmdnpkllpmfahfccdbnkjemecik); load unpacked in Dia / Chrome extensions
 
 ## Principles
 
@@ -43,7 +43,7 @@ Roundtable is a personal tool, running on existing AI subscriptions — no API k
   site's own connectors page in a background tab and reads the list; it never connects or removes anything.
   Claude, ChatGPT and Gemini have these pages; Meta documents Muse's connectors only in its phone app.
 
-- **Streaming and Stop.** Bridge 0.13.3 reads each AI's answer stream directly, so text arrives in token-ish
+- **Streaming and Stop.** Bridge 0.14.0 reads each AI's answer stream directly, so text arrives in token-ish
   chunks without opening that AI's tab (page reading stays as fallback). Each answering card has a quiet **Stop**
   (plus Stop all); the partial answer is kept, labelled Stopped, and still counts as context for the next question.
   Done / error / stopped can't contradict each other, and a pre-send health check fails fast with the exact reason

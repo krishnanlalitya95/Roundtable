@@ -1,4 +1,4 @@
-// Built by make-inject.sh from providers.js, stream.js and content.js. Don't edit by hand.
+// Built by make-inject.sh from providers.js, stream.js, project-home.js and content.js. Don't edit by hand.
 (() => {
 // Page selectors for each AI site.
 // These sites change their markup often. If sending, attaching files, picking a
@@ -261,6 +261,45 @@ function airtProviderForHost(host) {
   }
   return null;
 }
+
+// Provider project containers (Dec 2026 research): ChatGPT + Claude have true
+// named projects; Gemini Gems were removed for personal accounts (Skills
+// replaced them — standing instructions, no chat container, invoked per chat);
+// Muse has no deterministic project container. Label-first selectors only.
+AIRT_PROVIDERS.chatgpt.project = {
+  kind: "project",
+  listUrl: "https://chatgpt.com/",
+  linkPattern: "^/g/g-p-[A-Za-z0-9-]+(/project)?$",
+  createLabels: ["New project"],
+  nameHints: ["project name", "name"],
+  submitLabels: ["Create project", "Create"],
+  memoryLabels: ["Project-only memory"],
+  instructionsLabels: ["Project settings", "Instructions"],
+  saveLabels: ["Save", "Done"],
+};
+AIRT_PROVIDERS.claude.project = {
+  kind: "project",
+  listUrl: "https://claude.ai/projects",
+  linkPattern: "^/project/[A-Za-z0-9-]+$",
+  createLabels: ["New Project", "New project"],
+  nameHints: ["what are you working on", "project name", "name"],
+  descHints: ["what are you trying to achieve", "description"],
+  submitLabels: ["Create project", "Create"],
+  instructionsLabels: ["Set project instructions", "Add instructions", "Instructions"],
+  saveLabels: ["Save instructions", "Save"],
+};
+AIRT_PROVIDERS.gemini.project = {
+  kind: "skill",
+  listUrl: "https://gemini.google.com/customize/skills",
+  linkPattern: "^/(u/\\d+/)?gem/[A-Za-z0-9-]+$",
+  createLabels: ["Create"],
+  createManualLabels: ["Create manually", "Manual"],
+  nameHints: ["name"],
+  descHints: ["description"],
+  submitLabels: ["Create", "Save"],
+  invoke: "roundtable",
+};
+AIRT_PROVIDERS.muse.project = { kind: "none" };
 
 // Stream parsers for the AI sites' own answer streams, tapped in the page by
 // the background worker's fetch/XHR tee (see installStreamTeeInPage in
@@ -1137,6 +1176,45 @@ function airtProviderForHost(host) {
   root.RTStream = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
+
+// Provider project home: pure decisions, shared by background + content and
+// unit-tested without a browser. DOM work lives in content.js; every step
+// there is optional and timed, and any failure degrades to a plain chat —
+// answering is never blocked by project setup.
+const RTProjectHome = (() => {
+  // What to do before a run, given the toggle, whether this starts a new
+  // provider chat, the provider's container kind, and any cached/manual URL.
+  function decide({ enabled, newChat, kind, cachedUrl, homeUrl } = {}) {
+    if (!enabled) return { action: "skip", reason: "off" };
+    if (!newChat) return { action: "skip", reason: "continuing" };
+    if (homeUrl) return { action: "open-cached", url: homeUrl, source: "start-link" };
+    if (!kind || kind === "none") return { action: "plain", reason: "no project container on this AI" };
+    if (cachedUrl) return { action: "open-cached", url: cachedUrl, source: "cache" };
+    return { action: "find-or-create" };
+  }
+
+  // Normalise whatever the page reported into project/plain. Anything
+  // unrecognised, missing or timed out is plain — never an error.
+  function classify(result) {
+    if (result && result.status === "project")
+      return {
+        status: "project",
+        url: typeof result.url === "string" ? result.url : "",
+        invoke: typeof result.invoke === "string" ? result.invoke : "",
+        label: typeof result.label === "string" ? result.label : "Roundtable project",
+      };
+    return {
+      status: "plain",
+      url: "",
+      invoke: "",
+      label: "plain chat (project unavailable)",
+      reason: result && typeof result.reason === "string" ? result.reason : "project unavailable",
+    };
+  }
+
+  return { decide, classify };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = RTProjectHome;
 
 // Runs inside chatgpt.com, claude.ai, gemini.google.com and muse.ai.
 // It only acts when the extension's own background worker asks it to.
@@ -2367,7 +2445,7 @@ function airtProviderForHost(host) {
 
   // ---------- Sending a message ----------
 
-  async function run({ jobId, prompt, model, mode, files }) {
+  async function run({ jobId, prompt, model, mode, files, projectInvoke }) {
     if (busy) {
       report("error", { jobId, error: `${P.name} is still answering the last message.` });
       return;
@@ -2487,6 +2565,11 @@ function airtProviderForHost(host) {
 
       runState.freshFn = isFresh;
       throwIfStopped();
+      if (projectInvoke) {
+        const invoked = await invokeProjectSkill(projectInvoke);
+        if (!invoked) report("progress", { jobId, status: "starting", text: "", projectHome: { status: "plain", label: "plain chat (project unavailable)", reason: "skill didn't invoke" } });
+        throwIfStopped();
+      }
       const input = await typePrompt(prompt);
       sentAt = Date.now();
       await clickSend(input, files && files.length ? 60000 : 5000, () => isFresh() || userEcho() || isGenerating());
@@ -2783,6 +2866,192 @@ function airtProviderForHost(host) {
       if (runState.stream.reportTimer) clearTimeout(runState.stream.reportTimer);
       busy = false;
       if (activeRun === runState) activeRun = null;
+    }
+  }
+
+  // ---------- Provider project home (best effort, never blocks) ----------
+  // New chats start inside a "Roundtable" project where the AI supports one
+  // (ChatGPT/Claude projects; Gemini skill invoked per chat; Muse plain).
+  // Every step is label-based and timed; any failure returns plain and the
+  // background falls back to a normal new chat.
+  function fieldValue(el) {
+    return ((el && (el.value != null ? el.value : el.innerText)) || "").trim();
+  }
+  function setField(el, value) {
+    if (!el) return false;
+    try {
+      el.focus();
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      } else {
+        document.execCommand("selectAll", false);
+        document.execCommand("insertText", false, value);
+      }
+      return fieldValue(el).length > 0;
+    } catch (e) {
+      return false;
+    }
+  }
+  function findField(hints, root) {
+    const els = Array.from((root || document).querySelectorAll("input, textarea, [contenteditable='true']")).filter(visible);
+    const score = (el) => {
+      const hay = [el.getAttribute("placeholder"), el.getAttribute("aria-label"), el.getAttribute("name"), el.id]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      let labelText = "";
+      try {
+        const lab = el.closest("label") || (el.id && document.querySelector("label[for='" + CSS.escape(el.id) + "']"));
+        if (lab) labelText = (lab.innerText || "").toLowerCase();
+      } catch (e) {}
+      const all = hay + " " + labelText;
+      let best = -1;
+      (hints || []).forEach((h, i) => {
+        if (all.includes(h)) best = Math.max(best, 100 - i * 10);
+      });
+      return best;
+    };
+    return els.map((el) => [score(el), el]).filter(([n]) => n >= 0).sort((a, b) => b[0] - a[0]).map(([, el]) => el)[0] || null;
+  }
+  function dialogRoot() {
+    return first(["[role='dialog']", "[role='alertdialog']", ".cdk-overlay-container"], { mustBeVisible: true }) || document;
+  }
+  async function setProjectInstructions(cfg, brief) {
+    if (!brief || !cfg.instructionsLabels) return false;
+    try {
+      if (!clickByText(cfg.instructionsLabels)) return false;
+      await sleep(700);
+      // ChatGPT: Project settings opens a panel; Instructions may be a row inside.
+      clickByText(["Instructions"]);
+      await sleep(500);
+      const field = await waitFor(
+        () => findField(["instructions", "custom instructions", "how should"], dialogRoot()) || first(["textarea"], { mustBeVisible: true }),
+        3000,
+        250
+      );
+      if (!field) { pressEscape(); return false; }
+      const cur = fieldValue(field);
+      if (cur && !cur.includes("Roundtable personal workspace")) { pressEscape(); return false; }
+      if (!setField(field, brief)) { pressEscape(); return false; }
+      await sleep(300);
+      clickByText(cfg.saveLabels || ["Save"]);
+      await sleep(600);
+      pressEscape();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  async function ensureProjectHome(msg) {
+    const cfg = P.project || { kind: "none" };
+    const plain = (reason) => ({ status: "plain", reason });
+    try {
+      if (signedOut()) return plain("signed out");
+      if (cfg.kind === "none") return plain("no project container on this AI");
+      const brief = String(msg.brief || "").slice(0, 900);
+      const cached = String(msg.cachedUrl || "");
+      const pattern = cfg.linkPattern ? new RegExp(cfg.linkPattern) : null;
+      const onProject = () => pattern && pattern.test(location.pathname) && !!first(P.input);
+      if (onProject()) {
+        if (msg.setInstructions) await setProjectInstructions(cfg, brief);
+        return { status: "project", url: location.href, label: "Roundtable project" };
+      }
+      if (cached && location.href.split(/[?#]/)[0] === cached.split(/[?#]/)[0] && first(P.input))
+        return { status: "project", url: location.href, label: "Roundtable project", invoke: cfg.invoke || "" };
+      // Existing Roundtable project link in the sidebar/list (href pattern +
+      // name, never name alone — a chat could share the title).
+      if (pattern) {
+        const links = Array.from(document.querySelectorAll("a[href]")).filter(visible);
+        const hit = links.find((a) => {
+          try {
+            const u = new URL(a.getAttribute("href"), location.origin);
+            return u.host === location.host && pattern.test(u.pathname) && /roundtable/i.test(a.innerText || a.getAttribute("aria-label") || "");
+          } catch (e) { return false; }
+        });
+        if (hit) {
+          hit.click();
+          const ok = await waitFor(() => onProject() || (first(P.input) && /roundtable/i.test(document.body.innerText.slice(0, 4000))), 6000, 300);
+          if (ok) {
+            if (msg.setInstructions) await setProjectInstructions(cfg, brief);
+            return { status: "project", url: location.href, label: "Roundtable project" };
+          }
+          return plain("project link didn't open a composer");
+        }
+      }
+      // Gemini skill already created? Its name shows on the skills page.
+      if (cfg.kind === "skill" && /\/customize\/skills/.test(location.pathname)) {
+        const body = document.body.innerText || "";
+        if (/\broundtable\b/i.test(body)) return { status: "project", url: location.href, label: "Roundtable skill", invoke: cfg.invoke };
+      }
+      // Need the list page first (Claude /projects, Gemini skills).
+      if (cfg.listUrl && location.href.split(/[?#]/)[0] !== cfg.listUrl && providerId !== "chatgpt")
+        return { status: "navigate", url: cfg.listUrl };
+      // Create flow.
+      if (providerId === "chatgpt") {
+        // Hover-reveal + next to Projects: nudge, then look for the label.
+        const row = Array.from(document.querySelectorAll("a, button, [role='button'], div")).filter(visible)
+          .find((el) => (el.innerText || "").trim() === "Projects");
+        if (row) row.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        await sleep(400);
+      }
+      if (!clickByText(cfg.createLabels || [])) return plain("no create-project button found");
+      await sleep(800);
+      if (cfg.createManualLabels) {
+        clickByText(cfg.createManualLabels);
+        await sleep(800);
+      }
+      const root = dialogRoot();
+      const nameField = await waitFor(() => findField(cfg.nameHints, root) || first(["input[type='text']", "input:not([type])"], { mustBeVisible: true }), 5000, 250);
+      if (!nameField) { pressEscape(); return plain("create dialog had no name field"); }
+      setField(nameField, cfg.kind === "skill" ? "roundtable" : "Roundtable");
+      const descField = cfg.descHints ? findField(cfg.descHints, root) : null;
+      if (descField && descField !== nameField)
+        setField(descField, cfg.kind === "skill" ? "Use for Roundtable questions. " + brief.slice(0, 300) : brief.slice(0, 500));
+      if (cfg.kind === "skill") {
+        const inst = findField(["instructions"], root);
+        if (inst && inst !== nameField && inst !== descField) setField(inst, brief);
+      }
+      if (cfg.memoryLabels) clickByText(cfg.memoryLabels);
+      await sleep(300);
+      if (!clickByText(cfg.submitLabels || ["Create"])) { pressEscape(); return plain("no create/save button found"); }
+      const landed = await waitFor(
+        () => onProject() || (cfg.kind === "skill" && /\broundtable\b/i.test(document.body.innerText || "")) || null,
+        8000,
+        400
+      );
+      if (!landed) return plain("project creation didn't land");
+      if (cfg.kind === "skill") return { status: "project", url: location.href, label: "Roundtable skill", invoke: cfg.invoke };
+      await setProjectInstructions(cfg, brief);
+      const ready = await waitFor(() => first(P.input), 6000, 300);
+      if (!ready) return plain("project opened without a composer");
+      return { status: "project", url: location.href, label: "Roundtable project" };
+    } catch (e) {
+      return plain(e.message || String(e));
+    }
+  }
+  // Gemini skill invocation: type /roundtable, pick the suggestion. Failure
+  // is honest plain-chat: clear the box and let the prompt send normally.
+  async function invokeProjectSkill(name) {
+    try {
+      const input = await typePrompt("/" + name);
+      const hit = await waitFor(() => {
+        const items = Array.from(document.querySelectorAll("[role='option'], [role='menuitem'], button, [role='button']")).filter(visible);
+        return items.find((el) => new RegExp("\\b" + name + "\\b", "i").test(el.innerText || el.getAttribute("aria-label") || "")) || null;
+      }, 4000, 250);
+      if (!hit) {
+        input.focus();
+        document.execCommand("selectAll", false);
+        document.execCommand("delete", false);
+        return false;
+      }
+      hit.click();
+      await sleep(600);
+      return true;
+    } catch (e) {
+      return false;
     }
   }
 
@@ -3222,6 +3491,13 @@ function airtProviderForHost(host) {
         sendResponse({ ok: false, stopped: false });
       }
       return;
+    }
+    if (msg.type === "projectHome") {
+      ensureProjectHome(msg).then(
+        (data) => sendResponse({ ok: true, data }),
+        (e) => sendResponse({ ok: true, data: { status: "plain", reason: e.message || String(e) } })
+      );
+      return true;
     }
     if (msg.type === "connectors") {
       readConnectors().then(
