@@ -1,4 +1,4 @@
-importScripts("providers.js");
+importScripts("providers.js", "stream.js");
 
 // jobId -> { port, left:Set<provider>, targets:{provider:{tabId,started,chatUrl}} }
 // Port may be null (page closed/reconnected, worker restarted): the job is
@@ -178,7 +178,7 @@ function createProviderTab(url, managed) {
   });
 }
 
-async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
+async function ensureTab(providerId, { newChat, homeUrl, chatUrl, fetch: isFetch }) {
   const p = AIRT_PROVIDERS[providerId];
   const managed = await getManagedWindow();
   const home = homeUrl && sameSite(homeUrl, providerId) ? homeUrl : p.home;
@@ -213,6 +213,9 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
   }
   let target = "";
   if (!tab) {
+    // Fetch-again with no chat address uses an existing tab or nothing:
+    // never invent a home tab and read whatever reply happens to be there.
+    if (isFetch && !resume) return null;
     target = resume || home;
     tab = await createProviderTab(target, managed);
   } else if (newChat) {
@@ -221,7 +224,7 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
   } else if (resume && stripUrl(tab.url) !== stripUrl(resume)) {
     target = resume;
     await chrome.tabs.update(tab.id, { url: resume });
-  } else if (chosenPing && chosenPing.ok && chosenPing.signedIn && !chosenPing.hasInput) {
+  } else if (!isFetch && chosenPing && chosenPing.ok && chosenPing.signedIn && !chosenPing.hasInput) {
     // Signed in but no chat box here (settings, connectors…): go home.
     target = home;
     await chrome.tabs.update(tab.id, { url: home });
@@ -244,7 +247,8 @@ async function ensureTab(providerId, { newChat, homeUrl, chatUrl }) {
   for (let i = 0; i < 32; i++) {
     const ping = await quickPing(tab.id);
     const href = (ping && ping.href) || "";
-    if (ping && ping.ok && ping.hasInput && href && href === stableHref) {
+    // Fetch only reads, so a settled address is enough; no composer needed.
+    if (ping && ping.ok && (ping.hasInput || isFetch) && href && href === stableHref) {
       stableChecks += 1;
       if (stableChecks >= 2) break;
     } else {
@@ -441,10 +445,21 @@ function noteJobTarget(jobId, provider, patch) {
   job.targets[provider] = { ...(job.targets[provider] || {}), ...patch };
   persistJobs();
 }
+// Citations on the way to the page: https only, deduped, capped — the
+// content script already cleans them; this is the backstop, and it folds
+// in any sources stored from progress if the terminal carried none.
+function cleanTerminalCitations(msg) {
+  const job = jobs.get(msg.jobId);
+  const stored = (job && job.targets && job.targets[msg.provider] && job.targets[msg.provider].citations) || [];
+  if (typeof RTStream === "undefined" || !RTStream.mergeCitations) return Array.isArray(msg.citations) ? msg.citations : stored;
+  return RTStream.mergeCitations(stored, Array.isArray(msg.citations) ? msg.citations : [], { provider: msg.provider });
+}
 // The one way a target ends: first terminal wins, later ones are dropped,
 // the queue waiter is released exactly once, and the job forgets the target.
 function deliverTerminal(msg) {
   if (!markTerminal(msg.jobId, msg.provider)) return false;
+  const citations = cleanTerminalCitations(msg);
+  if (citations.length || Array.isArray(msg.citations)) msg = { ...msg, citations };
   deliver(msg);
   releaseJobWaiter(msg.jobId, msg.provider);
   finishJobTarget(msg.jobId, msg.provider);
@@ -504,7 +519,7 @@ function recoverJobTarget(jobId, provider, tabId) {
         await installStreamTee(tabId, provider);
         if (isTerminal(jobId, provider)) return;
         const ack = await chrome.tabs
-          .sendMessage(tabId, { type: "recover", jobId, provider, prompt: t.prompt || "", mode: t.mode || "chat", partialText: t.bestText || "" })
+          .sendMessage(tabId, { type: "recover", jobId, provider, prompt: t.prompt || "", mode: t.mode || "chat", partialText: t.bestText || "", partialCitations: t.citations || [], fetch: !!t.fetching })
           .catch(() => null);
         if (ack && ack.ok) return; // content script owns it now; terminal guard ends us
         await sleep(2000);
@@ -545,6 +560,96 @@ function handleStop(msg) {
     } else {
       deliverTerminal({ type: "stopped", jobId: msg.jobId, provider, text: "", media: [], chatUrl: t.chatUrl || "", warning: undefined });
     }
+  }
+}
+
+// Fetch-again: the site asks for one provider's reply to be re-read from
+// its chat (it finished there but never landed, or landed incomplete).
+// Open/reuse the provider tab at chatUrl, ensure helper + stream tee, and
+// ask the content script to re-read the latest reply matching the prompt.
+// The prompt is never typed or sent again. Terminal done/error/stopped
+// come back under the same jobId, which may be the original job's id —
+// the terminal guard is cleared for it, or the fetched reply would be
+// dropped as a late duplicate of the first attempt.
+function handleFetch(port, msg) {
+  const jobId = msg.jobId;
+  const provider = msg.provider;
+  const p = AIRT_PROVIDERS[provider];
+  const chatUrl = typeof msg.chatUrl === "string" ? msg.chatUrl.trim() : "";
+  const prompt = typeof msg.prompt === "string" ? msg.prompt : "";
+  const register = () => {
+    jobs.set(jobId, {
+      port,
+      left: new Set([provider]),
+      targets: { [provider]: { chatUrl, prompt, mode: "chat", fetching: true, started: false, bestText: "", citations: [] } },
+      terminal: new Set(),
+    });
+    recentTerminal.delete(terminalKey(jobId, provider));
+    persistJobs();
+  };
+  const fail = (error) => {
+    register();
+    deliverTerminal({ type: "error", jobId, provider, error, chatUrl });
+  };
+  if (!p) {
+    if (provider) fail("Unknown AI.");
+    return;
+  }
+  // Already in flight for this card (the original run, or a fetch): it
+  // owns the job and will report the terminal state.
+  const existing = jobs.get(jobId);
+  if (existing && existing.left.has(provider)) {
+    const t = (existing.targets && existing.targets[provider]) || {};
+    if (t.started || t.fetching || t.queued) return;
+  }
+  if (chatUrl && !sameSite(chatUrl, provider)) {
+    fail("That chat address isn’t on " + p.name + ", so Roundtable didn’t fetch anything. Open the chat on " + p.host + " and fetch again.");
+    return;
+  }
+  // One run per AI tab: fetching through a tab that is answering another
+  // message would navigate it away from that answer.
+  for (const [otherId, job] of jobs) {
+    if (otherId !== jobId && job.left.has(provider)) {
+      fail(p.name + " is still answering another message, so Roundtable can’t fetch this reply yet. Wait for it to finish, then fetch again.");
+      return;
+    }
+  }
+  register();
+  const prev = providerQueues.get(provider) || Promise.resolve();
+  const next = prev.then(() => fetchTarget(port, jobId, provider, chatUrl, prompt)).catch(() => {});
+  providerQueues.set(provider, next);
+}
+
+async function fetchTarget(port, jobId, provider, chatUrl, prompt) {
+  const p = AIRT_PROVIDERS[provider];
+  if (isTerminal(jobId, provider)) return;
+  try {
+    send(port, { type: "progress", jobId, provider, beat: true, chatUrl });
+    const tabId = await ensureTab(provider, { newChat: false, chatUrl: chatUrl || undefined, fetch: true });
+    if (isTerminal(jobId, provider)) return;
+    if (!tabId)
+      throw new Error("No " + p.name + " tab is open, so Roundtable couldn’t fetch the reply. Open the chat on " + p.host + ", then fetch again.");
+    keepTab(tabId);
+    noteJobTarget(jobId, provider, { tabId, started: false, chatUrl, prompt, fetching: true });
+    const ping = await ensureContentScript(tabId);
+    if (isTerminal(jobId, provider)) return;
+    if (ping && ping.signedIn === false)
+      throw new Error("You’re signed out of " + p.name + ". Sign in on " + p.host + " in this browser, then fetch again.");
+    await installStreamTee(tabId, provider);
+    if (isTerminal(jobId, provider)) return;
+    noteJobTarget(jobId, provider, { tabId, started: true, startedAt: Date.now(), prompt, mode: "chat", fetching: true });
+    const ack = await chrome.tabs
+      .sendMessage(tabId, { type: "fetch", jobId, provider, prompt, chatUrl })
+      .catch(() => null);
+    if (ack && ack.busy && ack.busyJobId !== jobId)
+      throw new Error(ack.error || p.name + " is still answering another message in this tab, so Roundtable can’t fetch this reply yet. Wait for it to finish, then fetch again.");
+    if (!ack || (!ack.ok && !(ack.busy && ack.busyJobId === jobId)))
+      throw new Error("Roundtable couldn’t reach the " + p.name + " tab to fetch the reply. Reload it and fetch again.");
+    // The reply itself arrives via onMessage, exactly like a run.
+    await waitJobDone(jobId, provider);
+  } catch (e) {
+    if (isTerminal(jobId, provider)) return;
+    deliverTerminal({ type: "error", jobId, provider, error: e.message || String(e), chatUrl });
   }
 }
 
@@ -763,7 +868,7 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       // The page's sign of life: answering it keeps this worker awake while Roundtable is open.
       send(port, { type: "pong" });
     } else if (msg.type === "hello") {
-      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites", "beat", "check", "ping", "stream", "stop", "health", "managedWindow"] });
+      send(port, { type: "hello", version: chrome.runtime.getManifest().version, features: ["files", "modes", "history", "connectors", "resume", "sites", "beat", "check", "ping", "stream", "stop", "health", "managedWindow", "fetch", "citations"] });
       holdAiTabs();
     } else if (msg.type === "run" && msg.jobId && typeof msg.prompt === "string") {
       const targets = Array.isArray(msg.targets) ? msg.targets : [];
@@ -774,6 +879,8 @@ chrome.runtime.onConnectExternal.addListener((port) => {
       for (const target of targets) queueRun(port, msg.jobId, msg.prompt, target, files, dropped);
     } else if (msg.type === "stop" && msg.jobId) {
       handleStop(msg);
+    } else if (msg.type === "fetch" && msg.jobId && msg.provider) {
+      handleFetch(port, msg);
     } else if (msg.type === "managedWindow" && msg.reqId) {
       (async () => {
         try {
@@ -865,8 +972,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const patch = {};
     if (msg.chatUrl) patch.chatUrl = msg.chatUrl;
     // Keep the best text seen so far: if the tab reloads, recovery (and any
-    // final partial) starts from this, never from empty.
-    if (typeof msg.text === "string" && msg.text.length > (cur.bestText || "").length) patch.bestText = msg.text;
+    // final partial) starts from this, never from empty. Formatting
+    // counts, not just length, so a flattened read can't displace markdown.
+    if (typeof msg.text === "string" && msg.text) {
+      const best =
+        typeof RTStream !== "undefined" && RTStream.betterText
+          ? RTStream.betterText(cur.bestText || "", msg.text)
+          : msg.text.length > (cur.bestText || "").length
+            ? msg.text
+            : cur.bestText || "";
+      if (best !== (cur.bestText || "")) patch.bestText = best;
+    }
+    if (Array.isArray(msg.citations) && msg.citations.length && typeof RTStream !== "undefined" && RTStream.mergeCitations)
+      patch.citations = RTStream.mergeCitations(cur.citations || [], msg.citations, { provider: msg.provider });
     if (Object.keys(patch).length) noteJobTarget(msg.jobId, msg.provider, patch);
   }
 });

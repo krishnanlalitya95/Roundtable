@@ -7,7 +7,21 @@ Live at https://theroundtable.space
 - `source/Roundtable.jsx`: the Roundtable page. `source/projects.js`: projects and their GitHub log.
   `source/main.tsx`: which models each AI offers. Rebuild with `source/build.sh`.
 - `brand/`: the Roundtable Block mark — four dots in a square, Iris ramp (SVG and PNG icons)
-- `extension/`: Roundtable Bridge 0.12.0 (ID lljgobmdnpkllpmfahfccdbnkjemecik); load unpacked in chrome://extensions
+- `extension/`: Roundtable Bridge 0.13.3 (ID lljgobmdnpkllpmfahfccdbnkjemecik); load unpacked in Dia / Chrome extensions
+
+## Principles
+
+Every change is judged against these, in order:
+
+1. **Super stable** — answers stream from the network, never depend on opening a tab; one honest state at a time; failures name exactly what broke; nothing silently disappears.
+2. **Fast** — first token quickly, UI responds instantly, keyboard-first.
+3. **Context, always** — every follow-up carries its chat/project context; phone and Mac share the same memory.
+4. **Power-user depth** — models, tools, connectors, compare/review, shortcuts — depth without clutter.
+5. **Usable** — one composer, Enter sends, Stop where Send was, sign-in/pairing states visible at a glance.
+6. **Minimal & aesthetic** — Block mark, Iris ramp, Plus Jakarta Sans, words-first; every element earns its place.
+7. **Comfortable** — generous spacing, readable type, quiet motion, reduced-motion respected.
+
+Roundtable is a personal tool, running on existing AI subscriptions — no API keys, no product for others.
 
 ## How it works
 
@@ -29,8 +43,15 @@ Live at https://theroundtable.space
   site's own connectors page in a background tab and reads the list; it never connects or removes anything.
   Claude, ChatGPT and Gemini have these pages; Meta documents Muse's connectors only in its phone app.
 
+- **Streaming and Stop.** Bridge 0.13.3 reads each AI's answer stream directly, so text arrives in token-ish
+  chunks without opening that AI's tab (page reading stays as fallback). Each answering card has a quiet **Stop**
+  (plus Stop all); the partial answer is kept, labelled Stopped, and still counts as context for the next question.
+  Done / error / stopped can't contradict each other, and a pre-send health check fails fast with the exact reason
+  (signed out, missing composer) instead of hanging. Optional, default off: keep AI tabs in one unfocused window.
+- **Formatting, sources, recovery.** Answers keep the model’s formatting (bold, headings, numbering, tables, code), sources show as a quiet row under the answer, and a card that didn’t load offers **Fetch again** — Bridge re-reads that chat without resending your question.
 - **Context carries.** Follow-ups resume each AI's own site chat; attachments stay in the same thread, and an AI
   starting fresh or joining a chat late is given the earlier conversation and project log it has not seen.
+- **Keyboard.** Enter sends, Shift+Enter is a newline, ⌘K / `/` focuses, ⌥1–4 picks AIs.
 - **Phone relay, more than one computer.** Name each computer that answers (for example iMac, MacBook Air), turn on
   "This computer answers" on each, and pick from the phone which one a message goes through.
 - **Type and colour.** Plus Jakarta Sans across the site and the extension. Block mark in the Iris ramp; amber means

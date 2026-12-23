@@ -1,4 +1,4 @@
-Roundtable Bridge 0.13.2 (desktop Dia, Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.13.3 (desktop Dia, Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -17,6 +17,19 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.13.3
+  Formatting   Replies keep their formatting — headings, bold, numbered and
+               nested lists, tables, code blocks, quotes and links — read
+               from the page itself, even in a background tab. A flattened
+               read no longer beats a formatted one of similar length.
+  Sources      Source links come back with the reply: from the AI's own
+               stream (ChatGPT/Claude citations) and from the reply's
+               sources in the page, cleaned and deduped.
+  Fetch again  A reply that finished on the AI site can be fetched again:
+               Roundtable reopens that chat and re-reads the latest reply
+               without sending your message again. If that AI is busy
+               answering something else, it says so instead of disturbing it.
 
 New in 0.13.2
   Finishing    A complete answer that stops changing now finishes even if

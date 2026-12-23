@@ -266,11 +266,17 @@ function airtProviderForHost(host) {
 // the background worker's fetch/XHR tee (see installStreamTeeInPage in
 // background.js) and handed here chunk by chunk from content.js.
 //
-// Each parser is stateful per run: feed(chunkText) -> { text } with the
-// cumulative best-effort answer text so far, or null when nothing readable
-// has arrived yet. flush() parses whatever is left buffered at stream end.
+// Each parser is stateful per run: feed(chunkText) -> { text, citations }
+// with the cumulative best-effort answer text and source links so far, or
+// null when nothing readable has arrived yet. flush() parses whatever is
+// left buffered at stream end; parser.citations() returns the sources seen.
 // Parsing is best-effort by design: the DOM reply stays the fallback, and a
 // parser that finds nothing simply never beats it.
+//
+// This file also holds the pure helpers shared by content/background:
+// HTML->markdown conversion over a node-like tree, formatting-aware
+// best-text choice, and citation extraction/cleaning. They use only
+// nodeType/tagName/childNodes/getAttribute, so node tests can fake a DOM.
 //
 // Loaded as a content script before content.js (window.RTStream); also
 // require()-able in node for tests via the module.exports guard at the end.
@@ -313,6 +319,467 @@ function airtProviderForHost(host) {
     }
   }
 
+  // ---------- Citations ----------
+  // A citation is { url, title }: https only, deduped by normalised URL
+  // (tracking parameters, fragment and a leading www. don't make a new
+  // source), capped so a link-heavy reply can't flood the card.
+  const MAX_CITATIONS = 12;
+  // Hosts that serve reply media or provider plumbing, never sources.
+  const CITATION_HOST_BLOCK =
+    /(^|\.)(googleusercontent\.com|oaiusercontent\.com|fbcdn\.net|googlevideo\.com|gstatic\.com|googleapis\.com|anthropic\.com|meta\.ai|muse\.ai|chatgpt\.com|claude\.ai)$/i;
+  const CITATION_FILE_EXT =
+    /\.(png|jpe?g|webp|gif|svg|ico|mp4|webm|mov|mp3|wav|zip|tar|gz|pdf|docx?|xlsx?|pptx?|csv|bin|exe|dmg)$/i;
+  const PROVIDER_HOSTS = {
+    chatgpt: "chatgpt.com",
+    claude: "claude.ai",
+    gemini: "gemini.google.com",
+    muse: "muse.ai",
+  };
+
+  function citationUrl(raw, providerHost) {
+    if (typeof raw !== "string") return null;
+    let u;
+    try {
+      u = new URL(raw.trim());
+    } catch (e) {
+      return null;
+    }
+    // Google's redirect wrapper: the source is its q target.
+    if (/(^|\.)google\.[a-z.]+$/i.test(u.hostname) && u.pathname === "/url") {
+      const target = u.searchParams.get("q") || u.searchParams.get("url");
+      if (target) return citationUrl(target, providerHost);
+      return null;
+    }
+    if (u.protocol !== "https:") return null;
+    const host = u.hostname.toLowerCase();
+    if (!host.includes(".") || host === "localhost") return null;
+    if (providerHost && (host === providerHost || host.endsWith("." + providerHost))) return null;
+    if (CITATION_HOST_BLOCK.test(host)) return null;
+    if (host === "gemini.google.com" || host === "accounts.google.com") return null;
+    if (CITATION_FILE_EXT.test(u.pathname)) return null;
+    u.hash = "";
+    for (const key of Array.from(u.searchParams.keys())) {
+      if (/^(utm_|fbclid$|gclid$|dclid$|msclkid$|mc_cid$|mc_eid$|igshid$|ref_src$)/i.test(key))
+        u.searchParams.delete(key);
+    }
+    if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\/+$/, "");
+    return u;
+  }
+  const citationKey = (u) =>
+    u.hostname.replace(/^www\./, "") + u.pathname + (u.search ? "?" + u.searchParams.toString() : "");
+  function citationTitle(raw, u) {
+    let title = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "";
+    title = title.replace(/^["'“”]+|["'“”]+$/g, "").trim();
+    // A bare number ("1"), the URL itself, or UI words aren't a title.
+    if (
+      !title ||
+      title.length < 3 ||
+      /^[\d\s.[\]()]+$/.test(title) ||
+      /^https?:\/\//i.test(title) ||
+      /^(copy|share|open|source|sources|link|download|view|more)$/i.test(title)
+    )
+      title = u.hostname.replace(/^www\./, "");
+    return title.slice(0, 160);
+  }
+  // Merge any number of citation lists (or bare URL strings) into one
+  // cleaned, deduped list. opts: { providerHost } or { provider }.
+  function mergeCitations() {
+    const lists = Array.from(arguments);
+    let opts = {};
+    if (lists.length && lists[lists.length - 1] && !Array.isArray(lists[lists.length - 1]) &&
+        typeof lists[lists.length - 1] === "object" && !lists[lists.length - 1].url)
+      opts = lists.pop();
+    const providerHost = opts.providerHost || PROVIDER_HOSTS[opts.provider] || "";
+    const byKey = new Map();
+    for (const list of lists) {
+      for (const item of Array.isArray(list) ? list : [list]) {
+        if (!item) continue;
+        const rawUrl = typeof item === "string" ? item : item.url || item.href;
+        const u = citationUrl(rawUrl, providerHost);
+        if (!u) continue;
+        const key = citationKey(u);
+        const title = citationTitle(typeof item === "string" ? "" : item.title || item.name, u);
+        const prev = byKey.get(key);
+        if (!prev) {
+          if (byKey.size >= MAX_CITATIONS) continue;
+          byKey.set(key, { url: u.toString(), title });
+        } else if (prev.title === u.hostname.replace(/^www\./, "") && title !== prev.title) {
+          prev.title = title; // a real title beats the hostname placeholder
+        }
+      }
+    }
+    return Array.from(byKey.values());
+  }
+
+  // Source-looking URLs in raw stream text (Gemini/Muse have no stable
+  // citation shape). Stricter than structured extraction: provider and
+  // Google plumbing hosts are out, and a bare homepage path is plumbing
+  // far more often than it is a source.
+  function citationsFromText(text, opts) {
+    if (typeof text !== "string" || !text) return [];
+    const plain = text.replace(/\\\//g, "/").replace(/\\u0026/gi, "&");
+    const out = [];
+    for (const match of plain.matchAll(/https:\/\/[^\s"'\\<>)\]}]+/g)) {
+      const raw = match[0];
+      // A URL running to the very end of a chunk may be split across
+      // chunks; the caller rescans with an overlap tail, so skip it for
+      // now rather than collecting a truncated source.
+      if (opts && opts.requireTerminated && match.index + raw.length >= plain.length) continue;
+      const cleaned = raw.replace(/[.,;:!?]+$/, "");
+      const u = citationUrl(cleaned, (opts && opts.providerHost) || PROVIDER_HOSTS[opts && opts.provider] || "");
+      if (!u) continue;
+      if (/(^|\.)google\.[a-z.]+$/i.test(u.hostname)) continue;
+      if (u.pathname === "/" && !u.search) continue;
+      out.push({ url: u.toString(), title: "" });
+    }
+    return mergeCitations(out, opts || {});
+  }
+
+  // Citations inside a parsed stream payload: ChatGPT annotations /
+  // content_references / message metadata, Claude citation deltas and
+  // web-search result blocks, and any {url,title} under a source-ish key.
+  // The echoed user turn is never a source.
+  function citationsFromValue(value, opts) {
+    const found = [];
+    const seen = new Set();
+    let budget = 6000;
+    const sourceish = /citation|annotation|content_?reference|reference|sources?|search_?result|web_?search|grounding/i;
+    const walk = (v, keyHint, depth) => {
+      if (!v || depth > 9 || budget-- <= 0) return;
+      if (typeof v === "string") {
+        if (sourceish.test(keyHint || "")) found.push(...citationsFromText(v, opts || {}));
+        return;
+      }
+      if (typeof v !== "object" || seen.has(v)) return;
+      seen.add(v);
+      if (Array.isArray(v)) {
+        for (const item of v) walk(item, keyHint, depth + 1);
+        return;
+      }
+      if ((v.author && v.author.role === "user") || v.role === "user") return;
+      const url = v.url || v.href || v.link || v.source_url || v.sourceUrl;
+      const type = typeof v.type === "string" ? v.type : "";
+      const title = v.title || v.name || v.document_title || v.source_title || v.page_title;
+      if (
+        typeof url === "string" &&
+        (sourceish.test(keyHint || "") || sourceish.test(type) || (typeof title === "string" && title.trim()))
+      ) {
+        found.push({ url, title: typeof title === "string" ? title : "" });
+      }
+      for (const [key, child] of Object.entries(v)) {
+        if (key === "author") continue;
+        walk(child, key, depth + 1);
+      }
+    };
+    walk(value, "", 0);
+    return mergeCitations(found, opts || {});
+  }
+
+  // ---------- Best text: formatting beats flattening ----------
+  // How much markdown structure a text carries. A flattened DOM read
+  // (innerText) scores ~0; a stream/DOM markdown answer scores per
+  // heading, bold run, list item, link, fence, quote and table.
+  function formatScore(text) {
+    if (!text) return 0;
+    let score = 0;
+    for (const line of text.split("\n")) {
+      if (/^#{1,6}\s/.test(line)) score += 4;
+      else if (/^\s*([-*+]|\d+[.)])\s+\S/.test(line)) score += 2;
+      else if (/^>\s/.test(line)) score += 2;
+      else if (/^\|.*\|\s*$/.test(line)) score += 2;
+      else if (/^```/.test(line)) score += 4;
+    }
+    score += Math.min(12, (text.match(/\*\*[^*\n]+\*\*/g) || []).length * 2);
+    score += Math.min(8, (text.match(/\[[^\]\n]+\]\(https:\/\/[^)\s]+\)/g) || []).length * 2);
+    score += Math.min(6, (text.match(/`[^`\n]+`/g) || []).length);
+    score += Math.min(6, (text.match(/~~[^~\n]+~~/g) || []).length * 2);
+    return Math.min(score, 60);
+  }
+  // Pick the better of two reads of (roughly) the same answer. A
+  // markdown-rich text is never passed over for a flattened one of similar
+  // length: rich wins at >=85% of the flattened length. Beyond that,
+  // length decides, with a small formatting bonus (capped at 10% of the
+  // length, so a much shorter rich text can't beat a complete flat one).
+  function betterText(a, b) {
+    a = a || "";
+    b = b || "";
+    if (!a) return b;
+    if (!b || a === b) return a;
+    const sa = formatScore(a);
+    const sb = formatScore(b);
+    const richA = sa >= 4;
+    const richB = sb >= 4;
+    if (richA && !richB && a.length >= b.length * 0.85) return a;
+    if (richB && !richA && b.length >= a.length * 0.85) return b;
+    const eff = (t, s) => t.length + Math.min(s * 3, t.length * 0.1);
+    return eff(b, sb) > eff(a, sa) ? b : a;
+  }
+
+  // ---------- HTML -> markdown over a node-like tree ----------
+  // Walks childNodes directly (never innerText), so a hidden/background
+  // tab with content-visibility skipping still yields the full formatted
+  // answer. opts: { shouldSkip(el), baseUrl } — content.js passes its
+  // NOT_ANSWER selector check as shouldSkip.
+  const MD_SKIP_TAGS = new Set([
+    "SCRIPT", "STYLE", "NOSCRIPT", "SVG", "BUTTON", "INPUT", "TEXTAREA",
+    "SELECT", "IFRAME", "IMG", "VIDEO", "AUDIO", "CANVAS", "NAV",
+    "DETAILS", "DIALOG", "FORM",
+  ]);
+  const nodeTag = (node) => ((node && node.tagName) || "").toUpperCase();
+  const nodeChildren = (node) => Array.from((node && node.childNodes) || []);
+  function nodeAttr(node, name) {
+    try {
+      if (node && node.getAttribute) {
+        const v = node.getAttribute(name);
+        if (v != null) return v;
+      }
+    } catch (e) {}
+    if (name === "href" && node && typeof node.href === "string") return node.href;
+    if (name === "class" && node && typeof node.className === "string") return node.className;
+    return null;
+  }
+  function mdShouldSkip(node, opts) {
+    const tag = nodeTag(node);
+    if (MD_SKIP_TAGS.has(tag)) return true;
+    if (nodeAttr(node, "aria-hidden") === "true") return true;
+    if (nodeAttr(node, "hidden") != null) return true;
+    if ((nodeAttr(node, "role") || "").toLowerCase() === "button") return true;
+    const cls = (nodeAttr(node, "class") || "") + " " + (nodeAttr(node, "id") || "");
+    if (/(thinking|reasoning|sr-only|visually-hidden|screen-reader|cdk-visually-hidden)/i.test(cls)) return true;
+    if (opts && opts.shouldSkip) {
+      try {
+        if (opts.shouldSkip(node)) return true;
+      } catch (e) {}
+    }
+    return false;
+  }
+  // Raw descendant text (code, titles), honouring the same skips so a
+  // Copy button inside a code block never lands in the fence.
+  function nodeText(node, opts) {
+    if (!node) return "";
+    if (node.nodeType === 3) return node.nodeValue || "";
+    if (node.nodeType !== 1) return "";
+    if (mdShouldSkip(node, opts)) return "";
+    return nodeChildren(node).map((c) => nodeText(c, opts)).join("");
+  }
+  const escapeMdText = (s) =>
+    s.replace(/\\/g, "\\\\").replace(/\*/g, "\\*").replace(/`/g, "\\`")
+      .replace(/\[/g, "\\[").replace(/\]/g, "\\]").replace(/~~/g, "\\~\\~");
+  const collapseWs = (s) => s.replace(/\s+/g, " ");
+  const block = (s) => (s && s.trim() ? "\n\n" + s.trim() + "\n\n" : "");
+  // ** bold ** doesn't render; keep edge spaces outside the markers.
+  function wrapInline(marker, inner) {
+    if (!inner || !inner.trim()) return inner || "";
+    const lead = /^\s/.test(inner) ? " " : "";
+    const trail = /\s$/.test(inner) ? " " : "";
+    return lead + marker + inner.trim() + marker + trail;
+  }
+
+  function mdChildren(node, opts) {
+    return nodeChildren(node).map((c) => mdNode(c, opts)).join("");
+  }
+  function mdInline(node, opts) {
+    return collapseWs(mdChildren(node, opts)).trim();
+  }
+  function mdList(node, opts) {
+    const ordered = nodeTag(node) === "OL";
+    let n = parseInt(nodeAttr(node, "start"), 10);
+    if (!Number.isFinite(n)) n = 1;
+    const lines = [];
+    for (const child of nodeChildren(node)) {
+      if (child.nodeType === 3) {
+        if ((child.nodeValue || "").trim()) lines.push(escapeMdText(collapseWs(child.nodeValue).trim()));
+        continue;
+      }
+      if (child.nodeType !== 1 || mdShouldSkip(child, opts)) continue;
+      if (nodeTag(child) !== "LI") {
+        const t = mdNode(child, opts).trim();
+        if (t) lines.push(...t.split("\n"));
+        continue;
+      }
+      const value = parseInt(nodeAttr(child, "value"), 10);
+      if (ordered && Number.isFinite(value)) n = value;
+      const marker = ordered ? n + ". " : "- ";
+      if (ordered) n += 1;
+      const indent = " ".repeat(marker.length);
+      const rest = [];
+      const nested = [];
+      for (const part of nodeChildren(child)) {
+        const t = nodeTag(part);
+        if (t === "UL" || t === "OL") nested.push(mdList(part, opts));
+        else rest.push(mdNode(part, opts));
+      }
+      const restLines = rest.join("").trim().split("\n");
+      if (restLines.length === 1 && !restLines[0].trim()) {
+        lines.push(marker.trim());
+      } else {
+        lines.push(marker + restLines[0].trim());
+        for (const line of restLines.slice(1)) lines.push(line.trim() ? indent + line.trim() : "");
+      }
+      for (const sub of nested)
+        for (const line of sub.split("\n")) lines.push(line.trim() ? indent + line : "");
+    }
+    return lines.join("\n");
+  }
+  function mdTable(node, opts) {
+    const rows = [];
+    const collect = (el) => {
+      for (const child of nodeChildren(el)) {
+        if (child.nodeType !== 1 || mdShouldSkip(child, opts)) continue;
+        const t = nodeTag(child);
+        if (t === "TABLE") continue; // nested table: not this one's rows
+        if (t === "TR") {
+          const cells = nodeChildren(child)
+            .filter((c) => c.nodeType === 1 && (nodeTag(c) === "TD" || nodeTag(c) === "TH"))
+            .map((c) => ({
+              text: collapseWs(mdChildren(c, opts)).trim().replace(/\|/g, "\\|"),
+              align: (nodeAttr(c, "align") || "").toLowerCase(),
+            }));
+          if (cells.length) rows.push(cells);
+        } else collect(child);
+      }
+    };
+    collect(node);
+    if (!rows.length) return "";
+    const cols = Math.max(...rows.map((r) => r.length));
+    const pad = (r) => Array.from({ length: cols }, (_, i) => (r[i] ? r[i].text : ""));
+    const sep = Array.from({ length: cols }, (_, i) => {
+      const align = rows[0][i] && rows[0][i].align;
+      return align === "center" ? ":---:" : align === "right" ? "---:" : "---";
+    });
+    const line = (cells) => "| " + cells.join(" | ") + " |";
+    return [line(pad(rows[0])), line(sep), ...rows.slice(1).map((r) => line(pad(r)))].join("\n");
+  }
+  function mdPre(node, opts) {
+    // The code element is often wrapped (ChatGPT: pre > div > header + code);
+    // take the first descendant code so the header label stays out of the fence.
+    let codeChild = null;
+    const findCode = (el) => {
+      for (const child of nodeChildren(el)) {
+        if (codeChild || child.nodeType !== 1 || mdShouldSkip(child, opts)) continue;
+        if (nodeTag(child) === "CODE") codeChild = child;
+        else if (nodeTag(child) !== "PRE") findCode(child);
+      }
+    };
+    findCode(node);
+    const cls = (nodeAttr(node, "class") || "") + " " + (codeChild ? nodeAttr(codeChild, "class") || "" : "");
+    const langMatch = cls.match(/(?:language|lang)-([a-z0-9+#-]+)/i);
+    const lang = (nodeAttr(node, "data-language") || (langMatch && langMatch[1]) || "").toLowerCase();
+    const raw = nodeText(codeChild || node, opts).replace(/\r\n?/g, "\n").replace(/^\n+/, "").replace(/\n+$/, "");
+    if (!raw.trim()) return "";
+    const longest = Math.max(0, ...(raw.match(/`+/g) || []).map((s) => s.length));
+    const fence = "`".repeat(Math.max(3, longest + 1));
+    return fence + lang + "\n" + raw + "\n" + fence;
+  }
+  function mdLink(node, opts) {
+    const inner = mdInline(node, opts);
+    let href = nodeAttr(node, "href") || "";
+    let url = null;
+    try {
+      url = new URL(href, (opts && opts.baseUrl) || undefined);
+    } catch (e) {}
+    if (!url || url.protocol !== "https:") return inner;
+    const clean = url.toString().replace(/ /g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29");
+    const text = inner || collapseWs(nodeAttr(node, "aria-label") || nodeAttr(node, "title") || "").trim();
+    if (!text || text === clean) return clean;
+    return "[" + text + "](" + clean + ")";
+  }
+  function mdNode(node, opts) {
+    if (!node) return "";
+    if (node.nodeType === 3) return escapeMdText(collapseWs(node.nodeValue || ""));
+    if (node.nodeType !== 1) return "";
+    if (mdShouldSkip(node, opts)) return "";
+    const tag = nodeTag(node);
+    if (tag === "BR") return "\n";
+    if (tag === "HR") return block("---");
+    if (/^H[1-6]$/.test(tag)) {
+      const text = mdInline(node, opts);
+      return text ? block("#".repeat(Number(tag[1])) + " " + text) : "";
+    }
+    if (tag === "PRE") return block(mdPre(node, opts));
+    if (tag === "UL" || tag === "OL") return block(mdList(node, opts));
+    if (tag === "TABLE") return block(mdTable(node, opts));
+    if (tag === "BLOCKQUOTE") {
+      const inner = mdChildren(node, opts).trim().replace(/\n{3,}/g, "\n\n");
+      if (!inner) return "";
+      return block(inner.split("\n").map((l) => (l.trim() ? "> " + l : ">")).join("\n"));
+    }
+    if (tag === "STRONG" || tag === "B") return wrapInline("**", mdChildren(node, opts));
+    if (tag === "EM" || tag === "I") return wrapInline("*", mdChildren(node, opts));
+    if (tag === "S" || tag === "DEL" || tag === "STRIKE") return wrapInline("~~", mdChildren(node, opts));
+    if (tag === "CODE") {
+      const raw = collapseWs(nodeText(node, opts)).trim();
+      if (!raw) return "";
+      return raw.includes("`") ? "`` " + raw + " ``" : "`" + raw + "`";
+    }
+    if (tag === "A") return mdLink(node, opts);
+    if (tag === "LI") return block("- " + mdChildren(node, opts).trim());
+    if (["P", "DIV", "SECTION", "ARTICLE", "FIGURE", "FIGCAPTION", "HEADER", "FOOTER", "MAIN", "ASIDE", "ADDRESS"].includes(tag))
+      return block(mdChildren(node, opts));
+    return mdChildren(node, opts);
+  }
+  function htmlToMarkdown(root, opts) {
+    if (!root) return "";
+    opts = opts || {};
+    // The root itself is the reply: render it even if it would be skipped
+    // as a child (e.g. it carries a thinking-ish class from the site).
+    let raw;
+    const tag = nodeTag(root);
+    if (tag === "UL" || tag === "OL" || tag === "PRE" || tag === "TABLE" || /^H[1-6]$/.test(tag))
+      raw = mdNode(root, { ...opts, shouldSkip: null });
+    else raw = mdChildren(root, opts);
+    // Tidy blank lines outside code fences; fence contents stay verbatim.
+    const out = [];
+    let inFence = false;
+    let blanks = 0;
+    for (const line of raw.replace(/\r\n?/g, "\n").split("\n")) {
+      if (/^```/.test(line.trim())) inFence = !inFence;
+      if (!inFence && !line.trim()) {
+        blanks += 1;
+        if (blanks <= 1 && out.length) out.push("");
+        continue;
+      }
+      blanks = 0;
+      out.push(inFence || /^```/.test(line.trim()) ? line : line.replace(/\s+$/, ""));
+    }
+    return out.join("\n").trim();
+  }
+
+  // External source links inside a reply turn: https, not the provider's
+  // own host, not media/file downloads, title from link text or labels.
+  // Source chips often sit in button-like cards, so unlike the markdown
+  // walk this does not skip buttons — only thinking/screen-reader chrome
+  // (opts.shouldSkip, if given, should be that narrower check).
+  function citationsFromNode(root, opts) {
+    opts = opts || {};
+    const found = [];
+    const walk = (node) => {
+      if (!node || node.nodeType !== 1) return;
+      const tag = nodeTag(node);
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "SVG" || tag === "NAV") return;
+      const cls = (nodeAttr(node, "class") || "") + " " + (nodeAttr(node, "id") || "");
+      if (/(thinking|reasoning|sr-only|visually-hidden|screen-reader)/i.test(cls)) return;
+      if (nodeAttr(node, "aria-hidden") === "true") return;
+      if (opts.shouldSkip) {
+        try {
+          if (opts.shouldSkip(node)) return;
+        } catch (e) {}
+      }
+      if (tag === "A" && nodeAttr(node, "download") == null) {
+        let href = nodeAttr(node, "href") || "";
+        try {
+          href = new URL(href, opts.baseUrl || undefined).toString();
+        } catch (e) {}
+        const text = collapseWs(nodeText(node, null)).trim();
+        const label = collapseWs(nodeAttr(node, "aria-label") || nodeAttr(node, "title") || "").trim();
+        found.push({ url: href, title: text.length >= 3 && !/^[\d\s.[\]()]+$/.test(text) ? text : label });
+      }
+      for (const child of nodeChildren(node)) walk(child);
+    };
+    walk(root);
+    return mergeCitations(found, opts);
+  }
+
   // Split an SSE buffer into complete events' data payloads, keeping the
   // incomplete tail buffered for the next chunk.
   function sseEvents(buffer) {
@@ -330,12 +797,14 @@ function airtProviderForHost(host) {
   }
 
   // A parser whose feed/flush share one event handler. `handle(payload)`
-  // updates state; `current()` returns the best text so far ("" for none).
-  function sseParser(handle, current) {
+  // updates state; `current()` returns the best text so far ("" for none);
+  // `citations()` returns the source links seen so far.
+  function sseParser(handle, current, citations) {
     let buffer = "";
     const out = () => {
       const text = current();
-      return text ? { text } : null;
+      const cites = citations ? citations() : [];
+      return text || cites.length ? { text, citations: cites } : null;
     };
     return {
       feed(chunk) {
@@ -358,6 +827,7 @@ function airtProviderForHost(host) {
         return out();
       },
       text: current,
+      citations: citations || (() => []),
     };
   }
 
@@ -373,6 +843,7 @@ function airtProviderForHost(host) {
   function chatgptParser() {
     let best = "";
     let appended = "";
+    let cites = [];
     const consider = (text) => {
       if (typeof text === "string" && text.length > best.length) best = text;
     };
@@ -395,8 +866,13 @@ function airtProviderForHost(host) {
           appended += j.v;
           consider(appended);
         }
+        // Annotations / content_references / metadata sources ride along
+        // in the same events (citationsFromValue skips the user turn).
+        const found = citationsFromValue(j, { provider: "chatgpt" });
+        if (found.length) cites = mergeCitations(cites, found, { provider: "chatgpt" });
       },
-      () => best
+      () => best,
+      () => cites
     );
   }
 
@@ -405,6 +881,7 @@ function airtProviderForHost(host) {
   // (delta.thinking) are not answer text and are left out.
   function claudeParser() {
     let text = "";
+    let cites = [];
     return sseParser(
       (ev) => {
         let j;
@@ -426,8 +903,13 @@ function airtProviderForHost(host) {
         } else if (typeof j.completion === "string" && j.completion.length > text.length) {
           text = j.completion;
         }
+        // Citation deltas (delta.citation), citations on text blocks, and
+        // web_search_tool_result blocks all carry url+title sources.
+        const found = citationsFromValue(j, { provider: "claude" });
+        if (found.length) cites = mergeCitations(cites, found, { provider: "claude" });
       },
-      () => text
+      () => text,
+      () => cites
     );
   }
 
@@ -435,8 +917,10 @@ function airtProviderForHost(host) {
   // string values that look like prose and keep the longest, which on these
   // sites is usually the cumulative answer. Raw chunks still go through
   // mediaUrls() in the caller, and the DOM reply wins whenever it's longer.
-  function genericParser() {
+  function genericParser(provider) {
     let best = "";
+    let cites = [];
+    let tail = "";
     const consider = (chunk) => {
       const strings = chunk.match(/"((?:[^"\\]|\\.){40,})"/g) || [];
       for (const s of strings) {
@@ -458,26 +942,39 @@ function airtProviderForHost(host) {
         }
       }
     };
+    const scanCitations = (chunk, final) => {
+      // Keep an overlap tail so a source URL split across chunks is still
+      // seen whole; dedupe absorbs the repeats.
+      const found = citationsFromText(tail + chunk, { provider, requireTerminated: !final });
+      tail = (tail + chunk).slice(-600);
+      if (found.length) cites = mergeCitations(cites, found, { provider });
+    };
+    const out = () => (best || cites.length ? { text: best, citations: cites } : null);
     return {
       feed(chunk) {
         if (typeof chunk === "string" && chunk) {
           try {
             consider(chunk);
+            scanCitations(chunk);
           } catch (e) {}
         }
-        return best ? { text: best } : null;
+        return out();
       },
       flush() {
-        return best ? { text: best } : null;
+        try {
+          scanCitations("", true);
+        } catch (e) {}
+        return out();
       },
       text: () => best,
+      citations: () => cites,
     };
   }
 
   function makeParser(provider) {
     if (provider === "chatgpt") return chatgptParser();
     if (provider === "claude") return claudeParser();
-    return genericParser();
+    return genericParser(provider);
   }
 
   // Media URLs inside a raw stream chunk: file-extension URLs anywhere, plus
@@ -532,7 +1029,19 @@ function airtProviderForHost(host) {
     return { finish: false, reason: "generating" };
   }
 
-  const api = { makeParser, mediaUrls, isStreamUrl, completionDecision };
+  const api = {
+    makeParser,
+    mediaUrls,
+    isStreamUrl,
+    completionDecision,
+    betterText,
+    formatScore,
+    htmlToMarkdown,
+    mergeCitations,
+    citationsFromNode,
+    citationsFromValue,
+    citationsFromText,
+  };
   root.RTStream = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
@@ -569,8 +1078,26 @@ function airtProviderForHost(host) {
   let activeRun = null;
   const streamApi = () => (typeof RTStream !== "undefined" ? RTStream : null);
   const squashText = (v) => (v || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
-  // Longer wins; on a tie the first (DOM) text wins, as it's formatted.
-  const betterText = (a, b) => ((b || "").length > (a || "").length ? b : a || "");
+  // Formatting-aware best-of (RTStream.betterText): a markdown-rich read is
+  // never passed over for a flattened one of similar length. Length-only
+  // is the fallback if stream.js somehow didn't load.
+  const betterText = (a, b) => {
+    const api = streamApi();
+    if (api && api.betterText) return api.betterText(a, b);
+    return (b || "").length > (a || "").length ? b : a || "";
+  };
+  // Stream + DOM source links for a run, cleaned/deduped/capped.
+  function citationsFor(run, includeDom) {
+    const api = streamApi();
+    if (!api || !api.mergeCitations) return [];
+    let dom = [];
+    if (includeDom) {
+      try {
+        dom = replyCitations();
+      } catch (e) {}
+    }
+    return api.mergeCitations((run && run.stream.citations) || [], dom, { provider: providerId });
+  }
 
   function reportStreamProgress(run) {
     const st = run.stream;
@@ -579,14 +1106,16 @@ function airtProviderForHost(host) {
     // side request during model/tool setup must not pose as the answer.
     if (run.terminal || run.stopped || !run.freshFn || !st.text || st.text === st.lastReported) return;
     const dom = run.freshFn && run.freshFn() ? lastResponseText() : "";
-    if (st.text.length <= dom.length) return;
+    // Only report the stream read when it actually beats the DOM read
+    // (formatting counts, not just length).
+    if (betterText(dom, st.text) !== st.text) return;
     st.lastReported = st.text;
     st.lastReportAt = Date.now();
-    report("progress", { jobId: run.jobId, status: "writing", text: st.text, warning: run.warnFn ? run.warnFn() : undefined });
+    report("progress", { jobId: run.jobId, status: "writing", text: st.text, citations: citationsFor(run, !!dom), warning: run.warnFn ? run.warnFn() : undefined });
   }
   function considerStreamText(run, text) {
     const st = run.stream;
-    if (!text || text.length <= st.text.length) return;
+    if (!text || text === st.text || betterText(st.text, text) !== text) return;
     // The stream can echo the prompt back (user turn, generic payloads);
     // that is never the answer.
     if (squashText(text) === squashText(run.prompt)) return;
@@ -623,11 +1152,15 @@ function airtProviderForHost(host) {
         }
         const res = parser.feed(d.text);
         for (const url of api.mediaUrls(d.text)) st.media.add(url);
+        if (res && res.citations && res.citations.length && api.mergeCitations)
+          st.citations = api.mergeCitations(st.citations || [], res.citations, { provider: providerId });
         if (res && res.text) considerStreamText(run, res.text);
       } else if (d.kind === "end" || d.kind === "error") {
         const parser = st.parsers.get(id);
         if (parser && parser.flush) {
           const res = parser.flush();
+          if (res && res.citations && res.citations.length && api.mergeCitations)
+            st.citations = api.mergeCitations(st.citations || [], res.citations, { provider: providerId });
           if (res && res.text) considerStreamText(run, res.text);
         }
         st.active = Math.max(0, st.active - 1);
@@ -804,10 +1337,27 @@ function airtProviderForHost(host) {
     }
     return parts.join(" ").replace(/ *\n */g, "\n").trim();
   }
+  const matchesNotAnswer = (el) => {
+    for (const sel of NOT_ANSWER) {
+      try {
+        if (el.matches && el.matches(sel)) return true;
+      } catch (e) {}
+    }
+    return false;
+  };
+  const trimUiLines = (text) => {
+    const lines = (text || "").split("\n");
+    while (lines.length && (!lines[0].trim() || UI_LINES.test(lines[0].trim()))) lines.shift();
+    while (lines.length && (!lines[lines.length - 1].trim() || UI_LINES.test(lines[lines.length - 1].trim()))) lines.pop();
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  };
   function answerText(el) {
+    if (!el) return "";
+    // Plain fallback: rendered text, or a DOM text walk when the tab is
+    // hidden and innerText comes back empty/partial (see domText).
     const rendered = el.innerText || "";
-    const plain = domText(el);
-    let text = plain.length > rendered.trim().length * 1.4 ? plain : rendered;
+    const plainDom = domText(el);
+    let plain = plainDom.length > rendered.trim().length * 1.4 ? plainDom : rendered;
     for (const sel of NOT_ANSWER) {
       let parts = [];
       try {
@@ -817,13 +1367,57 @@ function airtProviderForHost(host) {
       }
       for (const part of parts) {
         const t = (part.innerText || part.textContent || "").trim();
-        if (t && t.length < text.length) text = text.replace(t, "");
+        if (t && t.length < plain.length) plain = plain.replace(t, "");
       }
     }
-    const lines = text.split("\n");
-    while (lines.length && (!lines[0].trim() || UI_LINES.test(lines[0].trim()))) lines.shift();
-    while (lines.length && (!lines[lines.length - 1].trim() || UI_LINES.test(lines[lines.length - 1].trim()))) lines.pop();
-    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    plain = trimUiLines(plain);
+    // Markdown from the DOM tree: headings, bold, lists, tables, code and
+    // links survive, in hidden tabs too. The plain read stays the
+    // fallback when conversion is empty or drastically shorter
+    // (betterText's 85% rule: a much longer plain read wins).
+    const api = streamApi();
+    if (api && api.htmlToMarkdown) {
+      try {
+        const md = trimUiLines(
+          api.htmlToMarkdown(el, { shouldSkip: matchesNotAnswer, baseUrl: location.href })
+        );
+        if (md) return betterText(plain, md);
+      } catch (e) {
+        /* conversion hiccup: the plain read stands */
+      }
+    }
+    return plain;
+  }
+  // Source links in the latest reply turn(s). The whole turn container is
+  // searched, not just the text element: sources panels/chips often sit
+  // below the answer text. Thinking/screen-reader chrome is skipped, but
+  // button-like source cards are not.
+  const CITATION_SKIP = NOT_ANSWER.filter((s) => s !== "button" && s !== "[role='button']" && s !== "details");
+  function replyCitations() {
+    const api = streamApi();
+    if (!api || !api.citationsFromNode) return [];
+    const parts = replyParts();
+    const boxes = parts.length ? parts.map(turnContainer).filter(Boolean) : [];
+    let out = [];
+    for (const box of boxes) {
+      out = api.mergeCitations(
+        out,
+        api.citationsFromNode(box, {
+          provider: providerId,
+          baseUrl: location.href,
+          shouldSkip: (el) => {
+            for (const sel of CITATION_SKIP) {
+              try {
+                if (el.matches && el.matches(sel)) return true;
+              } catch (e) {}
+            }
+            return false;
+          },
+        }),
+        { provider: providerId }
+      );
+    }
+    return out;
   }
 
   // The latest reply as a list of elements. Usually one; on sites that send one answer
@@ -1696,7 +2290,7 @@ function airtProviderForHost(host) {
       freshFn: null,
       stopPromise: new Promise((r) => (stopResolve = r)),
       stopResolve,
-      stream: { parsers: new Map(), text: "", media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
+      stream: { parsers: new Map(), text: "", citations: [], media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
     };
     const runState = activeRun;
     const throwIfStopped = () => {
@@ -1722,7 +2316,7 @@ function airtProviderForHost(host) {
       try {
         domText = runState.freshFn && runState.freshFn() ? lastResponseText() : "";
       } catch (e) {}
-      report("stopped", { jobId, text: betterText(betterText(domText, partialText), runState.stream.text), warning: warn(), media, chatUrl: location.href });
+      report("stopped", { jobId, text: betterText(betterText(domText, partialText), runState.stream.text), citations: citationsFor(runState, !!(runState.freshFn && runState.freshFn())), warning: warn(), media, chatUrl: location.href });
     };
     // Tells Roundtable every 20 seconds that this tab is still working, so it can
     // tell a slow answer from one that was lost.
@@ -1837,14 +2431,17 @@ function airtProviderForHost(host) {
         // formatted and catches what the parser missed.
         const t = betterText(fresh ? lastResponseText() : "", runState.stream.text);
         const media = fresh ? replyMedia() : [];
-        const sig = t + "|" + media.length + "|" + mediaSig(media);
+        // Sources count towards stability too: a sources panel landing
+        // after the text settles must not be cut off.
+        const cites = citationsFor(runState, fresh);
+        const sig = t + "|" + media.length + "|" + mediaSig(media) + "|" + cites.map((c) => c.url).join(",");
         if (sig !== lastSig) {
           lastSig = sig;
           stableSince = Date.now();
           if (t !== lastText) {
             lastText = t;
             partialText = t;
-            report("progress", { jobId, status: "writing", text: t, warning: warn() });
+            report("progress", { jobId, status: "writing", text: t, citations: cites, warning: warn() });
           }
           continue;
         }
@@ -1932,13 +2529,13 @@ function airtProviderForHost(host) {
         return;
       }
       runState.terminal = true;
-      report("done", { jobId, text: lastText, warning: warn(), media, chatUrl: location.href });
+      report("done", { jobId, text: lastText, citations: citationsFor(runState, isFresh()), warning: warn(), media, chatUrl: location.href });
     } catch (e) {
       if (runState.stopped) {
         await reportStopped().catch(() => {});
       } else if (!runState.terminal) {
         runState.terminal = true;
-        report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+        report("error", { jobId, error: e.message || String(e), citations: citationsFor(runState, !!(runState.freshFn && runState.freshFn())), chatUrl: location.href });
       }
     } finally {
       clearInterval(beat);
@@ -1954,25 +2551,36 @@ function airtProviderForHost(host) {
   // prompt's turn, take the reply after it, wait for generating to settle,
   // and report done/stopped/error exactly like a normal run. Partial
   // streamed text from before the reload is the floor, never lost.
-  async function recoverRun({ jobId, prompt, mode, partialText }) {
+  //
+  // Fetch-again (fetch: true) is the same re-read asked for explicitly:
+  // the background worker opened/reused the chat tab, and this only reads
+  // the latest reply matching the prompt — it never types or sends it.
+  // With no prompt (a history chat), the latest assistant reply is taken.
+  async function recoverRun({ jobId, prompt, mode, partialText, partialCitations, fetch: isFetch }) {
     if (busy) return; // original run survived (SPA navigation); it owns the job
     busy = true;
     const warnings = [];
     const warn = () => (warnings.length ? warnings.join(" ") : undefined);
     let stopResolve = null;
+    const hasReply = () => replyParts().length > 0 && !!(lastResponseText() || replyMedia().length);
     const matched = () => {
       const users = userTurns();
       const last = users.length ? users[users.length - 1] : null;
-      if (last && echoesPrompt(last, prompt)) return true;
+      if (prompt && last && echoesPrompt(last, prompt)) return true;
       const text = lastResponseText();
       if (partialText && text && squash(text).includes(squash(partialText).slice(0, 80))) return true;
+      // Fetch-again in the chat the background worker opened: the latest
+      // assistant reply is the one asked for, prompt echo or not (the
+      // echo can differ when context was prepended). No prompt at all
+      // (history) likewise means the latest reply.
+      if ((isFetch || !prompt) && hasReply()) return true;
       return false;
     };
     activeRun = {
       jobId, prompt, stopped: false, terminal: false, warnFn: warn,
       freshFn: () => matched() && replyParts().length > 0,
       stopPromise: new Promise((r) => (stopResolve = r)), stopResolve,
-      stream: { parsers: new Map(), text: partialText || "", media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
+      stream: { parsers: new Map(), text: partialText || "", citations: Array.isArray(partialCitations) ? partialCitations : [], media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
     };
     const runState = activeRun;
     currentPrompt = prompt || "";
@@ -1982,17 +2590,23 @@ function airtProviderForHost(host) {
     }, 20000);
     const best = () => betterText(betterText(matched() ? lastResponseText() : "", partialText || ""), runState.stream.text);
     try {
-      report("progress", { jobId, status: partialText ? "writing" : "sent", text: partialText || "" });
+      report("progress", { jobId, status: isFetch || partialText ? "writing" : "sent", text: partialText || "", citations: citationsFor(runState, false) });
       // Give the reloaded page time to render the chat and our turn.
       const found = await waitFor(() => matched() || signedOut(), 90000, 500);
       if (runState.stopped) throw new Error("Stopped.");
-      if (!found || signedOut()) {
+      if (!found || !matched()) {
+        if (signedOut())
+          throw new Error("You’re signed out of " + P.name + ". Sign in on " + P.host + " in this browser, then " + (isFetch ? "fetch again." : "send again."));
         if (partialText) {
           runState.terminal = true;
-          report("done", { jobId, text: partialText, media: [], warning: "The " + P.name + " tab reloaded while answering, so this may be incomplete. Open the chat there to check.", chatUrl: location.href });
+          report("done", { jobId, text: partialText, citations: citationsFor(runState, false), media: [], warning: "The " + P.name + " tab reloaded while answering, so this may be incomplete. Open the chat there to check.", chatUrl: location.href });
           return;
         }
-        throw new Error("The " + P.name + " tab reloaded while it was answering, and Roundtable couldn’t find the reply after retrying. Open the chat there to see it.");
+        throw new Error(
+          isFetch
+            ? "Roundtable couldn’t find that reply on " + P.name + ". Open the chat there to check it finished, then fetch again."
+            : "The " + P.name + " tab reloaded while it was answering, and Roundtable couldn’t find the reply after retrying. Open the chat there to see it."
+        );
       }
       const wantsMedia = mode === "image" || mode === "video" || mode === "gif";
       const deadline = Date.now() + (mode === "video" || mode === "gif" ? 20 : 12) * 60 * 1000;
@@ -2005,10 +2619,11 @@ function airtProviderForHost(host) {
         if (generating) sawGenerating = true;
         const t = best();
         const media = matched() ? replyMedia() : [];
-        const sig = t + "|" + media.length;
+        const cites = citationsFor(runState, matched());
+        const sig = t + "|" + media.length + "|" + cites.map((c) => c.url).join(",");
         if (sig !== lastSig) {
           lastSig = sig; stableSince = Date.now();
-          if (t) report("progress", { jobId, status: "writing", text: t, warning: warn() });
+          if (t) report("progress", { jobId, status: "writing", text: t, citations: cites, warning: warn() });
           continue;
         }
         if (!t && !media.length) {
@@ -2035,20 +2650,34 @@ function airtProviderForHost(host) {
       const raw = mergedRawMedia(runState, matched() ? replyMedia() : []);
       const media = raw.length ? await packMedia(raw).catch(() => []) : [];
       if (media.warning) warnings.push(media.warning);
+      // Fetch-again also collects files the AI made (the reload-recovery
+      // path leaves them, as before, to avoid surprise downloads).
+      if (isFetch && !runState.stopped && matched()) {
+        const parts = replyParts().length ? replyParts().map(turnContainer).filter(Boolean) : [lastTurn()].filter(Boolean);
+        const collected = parts.length ? await collectFiles(parts).catch(() => ({ files: [], warning: "" })) : { files: [], warning: "" };
+        if (collected.warning) warnings.push(collected.warning);
+        const fromCode = collected.files.length ? [] : codeFiles(parts, prompt);
+        const seenNames = new Set(media.map((m) => m.name));
+        for (const f of collected.files.concat(fromCode)) if (!seenNames.has(f.name)) media.push(f);
+      }
       if (runState.stopped) {
         runState.terminal = true;
-        report("stopped", { jobId, text, warning: warn(), media, chatUrl: location.href });
+        report("stopped", { jobId, text, citations: citationsFor(runState, matched()), warning: warn(), media, chatUrl: location.href });
         return;
       }
       if (!text && !media.length)
-        throw new Error("The " + P.name + " tab reloaded while it was answering, and no reply came back. Open the chat there to see it.");
+        throw new Error(
+          isFetch
+            ? "Roundtable couldn’t find that reply on " + P.name + ". Open the chat there to check it finished, then fetch again."
+            : "The " + P.name + " tab reloaded while it was answering, and no reply came back. Open the chat there to see it."
+        );
       runState.terminal = true;
-      report("done", { jobId, text, warning: warn(), media, chatUrl: location.href });
+      report("done", { jobId, text, citations: citationsFor(runState, matched()), warning: warn(), media, chatUrl: location.href });
     } catch (e) {
       if (!runState.terminal) {
         runState.terminal = true;
-        if (runState.stopped) report("stopped", { jobId, text: best(), warning: warn(), media: [], chatUrl: location.href });
-        else report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+        if (runState.stopped) report("stopped", { jobId, text: best(), citations: citationsFor(runState, matched()), warning: warn(), media: [], chatUrl: location.href });
+        else report("error", { jobId, error: e.message || String(e), citations: citationsFor(runState, matched()), chatUrl: location.href });
       }
     } finally {
       clearInterval(beat);
@@ -2154,7 +2783,9 @@ function airtProviderForHost(host) {
     let total = 0;
     const turns = [];
     for (const k of kept) {
-      const text = (k.el.innerText || "").trim().slice(0, 20000);
+      // Assistant turns keep their formatting as markdown; user turns are
+      // plain typed text.
+      const text = (k.role === "assistant" ? answerText(k.el) : (k.el.innerText || "").trim()).slice(0, 20000);
       if (!text) continue;
       total += text.length;
       if (total > 200000) break;
@@ -2456,8 +3087,24 @@ function airtProviderForHost(host) {
     }
     if (msg.type === "recover") {
       // Ack even when busy: the original run survived navigation and owns it.
-      sendResponse({ ok: true, recovering: !busy });
+      sendResponse({ ok: true, recovering: !busy, busyJobId: busy && activeRun ? activeRun.jobId : null });
       if (!busy) recoverRun(msg);
+      return;
+    }
+    if (msg.type === "fetch") {
+      // Fetch-again: re-read the latest reply in this chat. Never types
+      // or sends the prompt. Busy means another job owns this tab.
+      if (busy) {
+        sendResponse({
+          ok: false,
+          busy: true,
+          busyJobId: activeRun ? activeRun.jobId : null,
+          error: P.name + " is still answering another message in this tab, so Roundtable can’t fetch this reply yet. Wait for it to finish, then fetch again.",
+        });
+        return;
+      }
+      sendResponse({ ok: true, fetching: true });
+      recoverRun({ ...msg, fetch: true });
       return;
     }
     if (msg.type === "stop") {

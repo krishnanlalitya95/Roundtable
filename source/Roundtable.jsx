@@ -222,6 +222,33 @@ function httpsLink(url) {
         return ""
     }
 }
+// Sources an AI cited, from the Bridge (done/stopped), the relay, saved
+// history or sync. Only https links survive; duplicates collapse, titles are
+// flattened, and the list is capped so a bad payload can't bloat a card or
+// the saved store. Returns undefined when the field is absent (so callers can
+// tell "not sent" from "sent empty", which clears), [] when sent but unusable.
+function cleanCitations(raw) {
+    if (!Array.isArray(raw)) return undefined
+    const seen = new Set()
+    const out = []
+    for (const c of raw) {
+        if (!c || typeof c.url !== "string" || c.url.length > 2048) continue
+        let u
+        try {
+            u = new URL(c.url)
+        } catch (e) {
+            continue
+        }
+        if (u.protocol !== "https:" || seen.has(u.href)) continue
+        seen.add(u.href)
+        out.push({
+            url: u.href,
+            title: typeof c.title === "string" ? c.title.replace(/\s+/g, " ").trim().slice(0, 140) : "",
+        })
+        if (out.length >= 20) break
+    }
+    return out
+}
 function newerOrSame(v, want) {
     const a = (v || "0").split(".").map(Number)
     const b = want.split(".").map(Number)
@@ -290,16 +317,23 @@ function cleanStore(raw) {
     if (!isObj(raw)) return {}
     const s = { ...raw }
     if (Array.isArray(s.runs))
-        s.runs = s.runs.filter(
-            (r) =>
-                isObj(r) &&
-                typeof r.id === "string" &&
-                Array.isArray(r.targets) &&
-                r.targets.length &&
-                r.targets.every((t) => NAME[t]) &&
-                isObj(r.results) &&
-                r.targets.every((t) => isObj(r.results[t]) && typeof r.results[t].status === "string"),
-        )
+        s.runs = s.runs
+            .filter(
+                (r) =>
+                    isObj(r) &&
+                    typeof r.id === "string" &&
+                    Array.isArray(r.targets) &&
+                    r.targets.length &&
+                    r.targets.every((t) => NAME[t]) &&
+                    isObj(r.results) &&
+                    r.targets.every((t) => isObj(r.results[t]) && typeof r.results[t].status === "string"),
+            )
+            .map((r) => ({
+                ...r,
+                results: Object.fromEntries(
+                    Object.entries(r.results).map(([t, v]) => [t, { ...v, citations: cleanCitations(v.citations) }]),
+                ),
+            }))
     else delete s.runs
     if (Array.isArray(s.chats))
         s.chats = s.chats
@@ -410,15 +444,24 @@ function isBusy(s) {
 // resync, the watchdog, a stop that landed after the answer) must not change
 // the status or overwrite the text/error — that is how a card could read
 // "Writing…" over "Didn’t finish". Non-status patches still land (log state,
-// media attaching, the chat link), except that an absent warning/media/link
-// in a late patch never clears the ones already shown.
+// media attaching, the chat link, citations), except that an absent
+// warning/media/link/citations in a late patch never clears the ones already
+// shown. The same absent-means-keep rule applies while busy, so a Fetch again
+// that comes back without media/citations keeps the ones already on the card
+// until a reply actually replaces them (an explicit [] still clears).
 function mergeResult(cur, patch) {
-    if (!isTerminal(cur.status)) return { ...cur, ...patch }
+    if (!isTerminal(cur.status)) {
+        const next = { ...cur, ...patch }
+        ;["text", "media", "chatUrl", "citations"].forEach((k) => {
+            if (patch && patch[k] === undefined && cur[k] !== undefined) next[k] = cur[k]
+        })
+        return next
+    }
     const next = { ...cur }
     let changed = false
     Object.keys(patch || {}).forEach((k) => {
         if (k === "status" || k === "text" || k === "error" || k === "heardAt") return
-        if ((k === "warning" || k === "media" || k === "chatUrl") && patch[k] === undefined) return
+        if ((k === "warning" || k === "media" || k === "chatUrl" || k === "citations") && patch[k] === undefined) return
         next[k] = patch[k]
         changed = true
     })
@@ -844,6 +887,8 @@ class Relay {
     const [preparing, setPreparing] = useState(false)
     const [announce, setAnnounce] = useState("")
     const [stopping, setStopping] = useState({}) // "runId:provider" -> true once Stop is pressed, until it lands
+    const [fetchNotes, setFetchNotes] = useState({}) // "runId:provider" -> why Fetch again couldn't run, shown on the card
+    const fetchAtRef = useRef({}) // "runId:provider" -> when Fetch again last reset the card (stale Stop timers check it)
     const [copiedKey, setCopiedKey] = useState("")
     const [composerFocus, setComposerFocus] = useState(false)
     const sheetRef = useRef(null)
@@ -1045,9 +1090,11 @@ class Relay {
                       }
                     : v
                 if (base.logging) base = { ...base, logging: false, logError: "Page was closed before this was saved to the log." } // Picture data lives in IndexedDB (see storeMediaData); history keeps the id.
+                // Citations ride along in history (cleaned, like on load).
                 results[k] = base.media
                     ? {
                           ...base,
+                          citations: cleanCitations(base.citations),
                           media: base.media.map((m) => ({
                               id: m.id,
                               kind: m.kind,
@@ -1056,7 +1103,7 @@ class Relay {
                               ghPath: m.ghPath,
                           })),
                       }
-                    : base
+                    : { ...base, citations: cleanCitations(base.citations) }
             })
             return {
                 ...r,
@@ -1192,6 +1239,26 @@ class Relay {
             }),
         )
     }, [])
+    // Fetch again is the one deliberate way back out of a terminal state: the
+    // user asked for the chat to be re-read, so this bypasses mergeResult's
+    // terminal guard on purpose. Text, media, citations and the chat link stay
+    // on the card until the re-read replaces them; only the old error/warning
+    // clear. The footer then shows the single "Writing…" status, with Stop.
+    const resetResultForFetch = useCallback((jobId, provider) => {
+        fetchAtRef.current[jobId + ":" + provider] = Date.now()
+        setRuns((prev) =>
+            prev.map((r) => {
+                if (r.id !== jobId || !r.results[provider] || !isTerminal(r.results[provider].status)) return r
+                return {
+                    ...r,
+                    results: {
+                        ...r.results,
+                        [provider]: { ...r.results[provider], status: "writing", error: undefined, warning: undefined, heardAt: Date.now() },
+                    },
+                }
+            }),
+        )
+    }, [])
     const onMessage = useCallback(
         (msg) => {
             if (!msg || !msg.type) return
@@ -1225,24 +1292,30 @@ class Relay {
                 if (msg.type === "done") {
                     updateResult(msg.jobId, msg.provider, {
                         status: "done",
+                        heardAt: Date.now(),
                         text: msg.text || "",
                         warning: msg.warning || undefined,
                         media,
+                        // Absent citations stay absent (mergeResult keeps any
+                        // already shown); a sent list replaces, [] clears.
+                        citations: cleanCitations(msg.citations),
                         chatUrl: typeof msg.chatUrl === "string" ? msg.chatUrl : undefined,
                     })
                 } else {
                     // Stopped keeps whatever partial answer already streamed in:
                     // only overwrite text/media/link when the message carries them.
-                    const patch = { status: "stopped", error: undefined }
+                    const patch = { status: "stopped", error: undefined, heardAt: Date.now() }
                     if (msg.text) patch.text = msg.text
                     if (msg.warning) patch.warning = msg.warning
                     if (media && media.length) patch.media = media
+                    if (Array.isArray(msg.citations)) patch.citations = cleanCitations(msg.citations)
                     if (typeof msg.chatUrl === "string" && msg.chatUrl) patch.chatUrl = msg.chatUrl
                     updateResult(msg.jobId, msg.provider, patch)
                 }
             } else if (msg.type === "error") {
                 updateResult(msg.jobId, msg.provider, {
                     status: "error",
+                    heardAt: Date.now(),
                     error: msg.error,
                     chatUrl: typeof msg.chatUrl === "string" ? msg.chatUrl : undefined,
                 })
@@ -1759,8 +1832,80 @@ class Relay {
                 }
                 // Same safety net as a local Stop: if the Bridge never confirms,
                 // settle this card as stopped (the terminal guard keeps a late
-                // done/error from contradicting it).
-                setTimeout(() => updateResult(m.id, m.provider, { status: "stopped", error: undefined }), 8000)
+                // done/error from contradicting it). A Fetch again since the
+                // Stop cancels this timer — it must not stop the re-read.
+                const stopAt = Date.now()
+                setTimeout(() => {
+                    if ((fetchAtRef.current[m.id + ":" + m.provider] || 0) > stopAt) return
+                    updateResult(m.id, m.provider, { status: "stopped", error: undefined })
+                }, 8000)
+            } else if (m.t === "fetch" && typeof m.id === "string" && NAME[m.provider]) {
+                // The phone pressed Fetch again: re-read that chat on this Mac
+                // without resending. Like Stop, only for this Mac; unlike Stop,
+                // a run this Mac no longer holds (it reloaded since) gets a
+                // minimal remote placeholder so the re-read still has somewhere
+                // to land and flow back to the phone.
+                if (!forMe) return
+                const chatUrl = chatLink(typeof m.chatUrl === "string" ? m.chatUrl : "", m.provider)
+                if (!chatUrl) return
+                const known = runsRef.current.find((r) => r.id === m.id)
+                // Never fetch for this Mac's own runs, a provider the run
+                // doesn't have, or a card still answering.
+                if (known && (!known.remote || !known.results[m.provider] || isBusy(known.results[m.provider].status))) return
+                if (typeof m.from === "string") remoteClientRef.current[m.id] = m.from
+                remoteRuns.current.add(m.id)
+                fetchAtRef.current[m.id + ":" + m.provider] = Date.now()
+                const prompt =
+                    typeof m.prompt === "string" && m.prompt
+                        ? m.prompt
+                        : known
+                          ? known.prompt || known.shown || ""
+                          : ""
+                if (!known) {
+                    setRuns((prev) =>
+                        prev.some((r) => r.id === m.id)
+                            ? prev
+                            : prev.concat([
+                                  {
+                                      id: m.id,
+                                      prompt,
+                                      shown: prompt,
+                                      body: prompt,
+                                      projectId: typeof m.projectId === "string" ? m.projectId : "",
+                                      threadId: typeof m.threadId === "string" ? m.threadId : "",
+                                      remote: true,
+                                      kind: "send",
+                                      at: Date.now(),
+                                      targets: [m.provider],
+                                      results: {
+                                          [m.provider]: { status: "writing", text: "", model: "Auto", chatUrl, heardAt: Date.now() },
+                                      },
+                                      mode: MODES.some((x) => x.id === m.mode) ? m.mode : "chat",
+                                      files: [],
+                                  },
+                              ]),
+                    )
+                } else {
+                    resetResultForFetch(m.id, m.provider)
+                }
+                delete sentRef.current[m.id + ":" + m.provider] // force the writing state back to the phone
+                if (!newerOrSame(extVersion, "0.13.3")) {
+                    updateResult(m.id, m.provider, {
+                        status: "error",
+                        error: "Update Roundtable Bridge on this Mac to 0.13.3 to fetch again.",
+                    })
+                    return
+                }
+                try {
+                    if (!portRef.current) throw new Error("no port")
+                    portRef.current.postMessage({ type: "fetch", jobId: m.id, provider: m.provider, chatUrl, prompt })
+                } catch (e) {
+                    portRef.current = null
+                    updateResult(m.id, m.provider, {
+                        status: "error",
+                        error: "Roundtable Bridge isn’t connected on this Mac, so the chat couldn’t be fetched again.",
+                    })
+                }
             } else if (m.t === "sync" && Array.isArray(m.ids)) {
                 if (!forMe) return
                 m.ids.forEach((id) => {
@@ -1790,16 +1935,21 @@ class Relay {
                 if (pinned === "legacy" ? !!m.hostId : pinned && m.hostId !== pinned) return
                 if (m.hostId) noteHost(m.hostId, typeof m.hostName === "string" ? m.hostName : undefined)
                 ackedRef.current.add(m.id)
-                if (m.t === "res" && typeof m.provider === "string" && NAME[m.provider])
+                if (m.t === "res" && typeof m.provider === "string" && NAME[m.provider]) {
+                    if (m.fetching) resetResultForFetch(m.id, m.provider)
                     updateResult(m.id, m.provider, {
                         status: m.status,
-                        text: m.text || "",
+                        // Absent/empty text keeps what's on the card (a Fetch
+                        // again placeholder on the Mac has no text yet).
+                        text: typeof m.text === "string" && m.text ? m.text : undefined,
                         warning: m.warning || undefined,
                         error: m.error || undefined,
+                        citations: cleanCitations(m.citations),
                         chatUrl: typeof m.chatUrl === "string" && m.chatUrl ? m.chatUrl : undefined,
                         media: Array.isArray(m.media) && m.media.length ? m.media : undefined,
                         heardAt: Date.now(),
                     })
+                }
             }
         }
     }
@@ -1845,6 +1995,8 @@ class Relay {
                         ":" +
                         (r.chatUrl || "") +
                         ":" +
+                        (r.citations || []).map((c) => c.url).join(",") +
+                        ":" +
                         media.map((x) => x.kind + x.name + x.url + (x.data ? x.data.length : 0)).join(",")
                     const k = run.id + ":" + t
                     if (sentRef.current[k] === sig) return
@@ -1857,9 +2009,17 @@ class Relay {
                         hostId: relayCfgRef.current.hostId,
                         hostName: relayCfgRef.current.hostName,
                         status: r.status,
+                        // A Fetch again started on this Mac must reopen the
+                        // phone's finished card too, or its terminal guard
+                        // would refuse the re-read answer.
+                        fetching:
+                            r.status === "writing" && Date.now() - (fetchAtRef.current[run.id + ":" + t] || 0) < 10 * 60000
+                                ? true
+                                : undefined,
                         text: r.text,
                         warning: r.warning,
                         error: r.error,
+                        citations: cleanCitations(r.citations),
                         chatUrl: r.chatUrl || undefined,
                         media: media.length ? media : undefined,
                     })
@@ -1898,7 +2058,7 @@ class Relay {
             : NAME[id] + " is signed out. Click to open it and sign in."
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.13.2")
+    const hasNew = newerOrSame(extVersion, "0.13.3")
     const reachable = conn === "connected" || (isRemote && relayState === "open" && macOnline)
     const canSend = reachable && !preparing && filesPending === 0 && (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
@@ -2011,7 +2171,96 @@ class Relay {
                 connect()
             }
         }
-        setTimeout(() => updateResult(run.id, t, { status: "stopped", error: undefined }), 8000)
+        const stopAt = Date.now()
+        setTimeout(() => {
+            // A Fetch again since this Stop cancels the timer: it must not
+            // stop the re-read it knows nothing about.
+            if ((fetchAtRef.current[key] || 0) > stopAt) return
+            updateResult(run.id, t, { status: "stopped", error: undefined })
+        }, 8000)
+    }
+    // Fetch again: re-read the answer from its chat on the AI's site, without
+    // resending the question. Only offered on a finished card that looks
+    // wrong (error, a warning, or no text) and has a chat link to re-read.
+    // The route is checked before the card resets, so it never sits in
+    // "Writing…" with nowhere for the request to go; when there's no route,
+    // the card says so instead. Locally it goes to the Bridge port; from the
+    // phone it goes over the relay to the Mac the run was pinned to (or the
+    // online Mac, for a run restored after a reload with no pin left).
+    const fetchAgain = (run, t) => {
+        const r = run.results[t]
+        const key = run.id + ":" + t
+        const link = r && chatLink(r.chatUrl, t)
+        if (!r || !isTerminal(r.status) || !link) return
+        const note = (text) => {
+            setFetchNotes((m) => ({ ...m, [key]: text }))
+            setAnnounce(text)
+        }
+        const prompt = run.prompt || run.shown || run.body || ""
+        const pinned = runHostRef.current[run.id]
+        const relay = relayRef.current
+        const relayHostId = pinned || (effectiveHost && effectiveHost.id)
+        const relayHostOnline = !!relayHostId && onlineHosts.some((h) => h.id === relayHostId)
+        const local = !!portRef.current && conn === "connected"
+        const viaRelay = !local && !!relay && relay.joined && relayState === "open" && relayHostOnline
+        if (local && !newerOrSame(extVersion, "0.13.3")) {
+            note("Update Roundtable Bridge to 0.13.3 to fetch again.")
+            return
+        }
+        if (!local && !viaRelay) {
+            note(
+                relayReady
+                    ? "Fetch again needs your Mac online through phone relay, or Roundtable Bridge connected here."
+                    : "Fetch again needs Roundtable Bridge connected here.",
+            )
+            return
+        }
+        setFetchNotes((m) => {
+            const next = { ...m }
+            delete next[key]
+            return next
+        })
+        setStopping((m) => {
+            if (!m[key]) return m
+            const next = { ...m }
+            delete next[key]
+            return next
+        })
+        resetResultForFetch(run.id, t)
+        setAnnounce("Fetching " + NAME[t] + "’s answer again…")
+        if (local) {
+            try {
+                portRef.current.postMessage({ type: "fetch", jobId: run.id, provider: t, chatUrl: link, prompt })
+            } catch (e) {
+                portRef.current = null
+                connect()
+                updateResult(run.id, t, {
+                    status: "error",
+                    error: "Roundtable Bridge disconnected, so the chat couldn’t be fetched again.",
+                })
+            }
+        } else {
+            relay
+                .send({
+                    t: "fetch",
+                    id: run.id,
+                    provider: t,
+                    chatUrl: link,
+                    prompt,
+                    threadId: run.threadId || "",
+                    projectId: run.projectId || "",
+                    mode: run.mode || "chat",
+                    to: relayHostId === "legacy" ? undefined : relayHostId,
+                    from: relayCfgRef.current.clientId,
+                })
+                .then((ok) => {
+                    if (ok) return
+                    updateResultIf(run.id, t, "writing", {
+                        status: "error",
+                        error: "Couldn’t reach your Mac through the relay to fetch again. Check the relay settings and try again.",
+                    })
+                })
+        }
     }
     const openSite = (id) => {
         try {
@@ -2090,9 +2339,11 @@ class Relay {
                         ? { ...v, status: "error", error: "Roundtable was closed or reloaded before this answer came back." }
                         : v
                     if (base.logging) base = { ...base, logging: false, logError: "Page was closed before this was saved to the log." }
+                    // Citations ride along in sync (cleaned, like on load).
                     results[k] = base.media
                         ? {
                               ...base,
+                              citations: cleanCitations(base.citations),
                               media: base.media.map((m) => ({
                                   id: m.id,
                                   kind: m.kind,
@@ -2101,23 +2352,45 @@ class Relay {
                                   ghPath: m.ghPath || (m.id && m.data ? syncMediaPath(m.id, m.kind, m.name, m.data) : undefined),
                               })),
                           }
-                        : base
+                        : { ...base, citations: cleanCitations(base.citations) }
                 })
                 return { ...r, results }
             })
     const mergeSyncRuns = (local, incoming) => {
+        // Most finished copy wins; then the most recently heard from (a Fetch
+        // again on another device updates heardAt), then citations/text.
         const score = (r) => {
-            const done = Object.values(r.results || {}).filter((v) => v && v.status === "done").length
-            return done * 1e15 + (r.at || 0)
+            const vals = Object.values(r.results || {}).filter((v) => v && typeof v === "object")
+            return [
+                vals.filter((v) => v.status === "done").length,
+                vals.filter((v) => isTerminal(v.status)).length,
+                Math.max(r.at || 0, ...vals.map((v) => v.heardAt || 0)),
+                vals.reduce((n, v) => n + ((v.citations || []).length || 0), 0),
+                vals.reduce((n, v) => n + ((v.text || "").length || 0), 0),
+            ]
+        }
+        const beats = (a, b) => {
+            const sa = score(a)
+            const sb = score(b)
+            for (let i = 0; i < sa.length; i++) if (sa[i] !== sb[i]) return sa[i] > sb[i]
+            return false
         }
         const byId = {}
         ;(local || []).forEach((r) => {
             if (r && r.id) byId[r.id] = r
         })
-        ;(incoming || []).forEach((r) => {
-            if (!r || !r.id) return
+        ;(incoming || []).forEach((raw) => {
+            if (!raw || !raw.id) return
+            // Synced citations are untrusted like any restored data: clean
+            // them before they can reach a card or be saved back out.
+            const r = {
+                ...raw,
+                results: Object.fromEntries(
+                    Object.entries(raw.results || {}).map(([t, v]) => [t, v && typeof v === "object" ? { ...v, citations: cleanCitations(v.citations) } : v]),
+                ),
+            }
             const mine = byId[r.id]
-            if (!mine || score(r) > score(mine)) {
+            if (!mine || beats(r, mine)) {
                 // Keep any media data already in memory for the winning copy.
                 if (mine) {
                     const dataById = {}
@@ -2926,18 +3199,6 @@ class Relay {
     // Pick any mix of AIs. Several picked means one reply with a tab for each.
     const toggle = (id) => setSelected((s) => ({ ...s, [id]: !s[id] }))
     keysRef.current = { toggle, offline, allowedModels, mode } // ---------- UI ----------
-    const pill = (on) => ({
-        display: "flex",
-        alignItems: "center",
-        gap: 8,
-        padding: "5px 6px 5px 8px",
-        borderRadius: 999,
-        border: "1px solid " + (on ? "rgba(159,144,255,.55)" : C.border),
-        background: on ? C.accentBg : "transparent",
-        color: on ? C.text : C.muted,
-        transition: "all .15s ease",
-        flexShrink: 0,
-    })
     const smallBtn = {
         background: C.chip,
         border: "1px solid transparent",
@@ -3002,6 +3263,11 @@ class Relay {
         const text = shownText(run, t)
         const logLine = run.projectId ? splitLogLine(r.text).log : ""
         const link = chatLink(r.chatUrl, t)
+        // Fetch again only where a re-read could help: an error, a warning,
+        // or a finished card with no text — and only with a chat to re-read.
+        const canFetch =
+            isTerminal(r.status) && !!link && (r.status === "error" || !!r.warning || (!text.trim() && !(r.media && r.media.length)))
+        const fetchNote = fetchNotes[run.id + ":" + t]
         return (
             <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
                 <div
@@ -3067,6 +3333,12 @@ class Relay {
                         )
                     })()}
                 {r.warning && <div style={{ padding: "0 16px 8px", fontSize: 12, color: C.muted }}>{r.warning}</div>}
+                <CitationsRow citations={r.citations} />
+                {fetchNote && isTerminal(r.status) && (
+                    <div style={{ padding: "0 16px 8px", fontSize: 12, lineHeight: 1.5, color: C.muted }}>
+                        {fetchNote}
+                    </div>
+                )}
                 <div
                     style={{
                         display: "flex",
@@ -3150,8 +3422,19 @@ class Relay {
                 {logLine && r.logged && (
                     <div style={{ padding: "0 16px 12px", fontSize: 12, color: C.faint, lineHeight: 1.5 }}>{"Log: " + logLine}</div>
                 )}
-                {isTerminal(r.status) && (!!text || (!!r.media && r.media.length > 0) || !!link) && (
+                {isTerminal(r.status) && (!!text || (!!r.media && r.media.length > 0) || !!link || canFetch) && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "6px 14px 14px" }}>
+                        {canFetch && (
+                            <button
+                                className="airt-btn"
+                                style={smallBtn}
+                                onClick={() => fetchAgain(run, t)}
+                                title={"Re-read this answer from the chat on " + NAME[t] + ", without sending the question again"}
+                                aria-label={"Fetch " + NAME[t] + "’s answer again"}
+                            >
+                                Fetch again
+                            </button>
+                        )}
                         {link && (
                             <a
                                 className="airt-btn"
@@ -4274,7 +4557,7 @@ class Relay {
                     ? " From your phone, checks run on " + effectiveHost.name + "."
                     : !canCheckConnectors &&
                       (conn === "connected"
-                          ? " Update Roundtable Bridge to 0.13.2 to check them from here."
+                          ? " Update Roundtable Bridge to 0.13.3 to check them from here."
                           : " Connect Roundtable Bridge, or wait for your Mac, to check them from here.")}
             </div>
             {PROVIDERS.map((p) => {
@@ -4462,11 +4745,25 @@ class Relay {
                     ".rt-info:hover .rt-info-tip,.rt-info:focus-visible .rt-info-tip{opacity:1}" +
                     // Messages fade and blur as they scroll under the input bar, instead of stopping at a line.
                     ".rt-dock{position:relative;z-index:2}" +
-                    ".rt-composer{position:relative;box-shadow:var(--rt-glow);transition:box-shadow .3s ease;animation:rt-glow 4.8s ease-in-out infinite}" +
-                    ".rt-composer:focus-within{box-shadow:0 0 0 2px var(--rt-accent-soft),var(--rt-glow-on);animation:none}" +
-                    ".rt-composer.rt-drag{box-shadow:0 0 0 2px #6E55F5,var(--rt-glow-on);animation:none}" +
+                    // Composer edge is light, not a stroke: a soft Iris beam
+                    // travels slowly around the border (masked conic gradient,
+                    // blurred so it glows rather than outlines), over the
+                    // breathing glow shadow. Focus/drag/working only raise the
+                    // beam's opacity — never a hard ring. The angle is a
+                    // registered custom property so it can animate; where
+                    // @property is unsupported the beam rests and the glow
+                    // pulse still carries the edge.
+                    "@property --rt-beam-angle{syntax:'<angle>';initial-value:0deg;inherits:false}" +
+                    ".rt-composer{position:relative;isolation:isolate;--beam:.3;box-shadow:var(--rt-glow);transition:box-shadow .3s ease;animation:rt-glow 4.8s ease-in-out infinite}" +
+                    ".rt-root[data-theme=light] .rt-composer{--beam-scale:.7}" +
+                    ".rt-composer::before{content:'';position:absolute;inset:-3px;border-radius:29px;padding:3px;pointer-events:none;opacity:calc(var(--beam)*var(--beam-scale,1));transition:opacity .35s ease;filter:blur(1.5px);background:conic-gradient(from var(--rt-beam-angle) at 50% 50%,transparent 0deg,transparent 34deg,rgba(63,43,181,.55) 62deg,rgba(110,85,245,.8) 84deg,rgba(159,144,255,.95) 100deg,rgba(210,203,255,1) 112deg,rgba(159,144,255,.7) 126deg,rgba(110,85,245,.35) 146deg,transparent 172deg,transparent 360deg);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude;animation:rt-beam 9s linear infinite}" +
+                    ".rt-composer:focus-within{--beam:.95;box-shadow:var(--rt-glow-on)}" +
+                    ".rt-composer.rt-working{--beam:.62}.rt-composer.rt-working::before{animation-duration:5.5s}" +
+                    ".rt-composer:focus-within::before{animation-duration:7s}" +
+                    ".rt-composer.rt-drag{--beam:1;box-shadow:var(--rt-glow-on);animation:none}" +
+                    "@keyframes rt-beam{to{--rt-beam-angle:360deg}}" +
                     "@keyframes rt-glow{0%,100%{box-shadow:var(--rt-glow)}50%{box-shadow:var(--rt-glow-on)}}" +
-                    "@media (prefers-reduced-motion: reduce){.rt-root *,.rt-root *::before,.rt-root *::after{animation:none !important;transition:none !important}}" +
+                    "@media (prefers-reduced-motion: reduce){.rt-root *,.rt-root *::before,.rt-root *::after{animation:none !important;transition:none !important}.rt-composer::before{opacity:calc(var(--beam)*var(--beam-scale,1)*.4);background:linear-gradient(120deg,rgba(210,203,255,.55),rgba(110,85,245,.4),rgba(210,203,255,.55))}.rt-composer:focus-within{box-shadow:var(--rt-glow-on)}}" +
                     ".rt-dock::before{content:'';position:absolute;left:0;right:0;top:-56px;height:56px;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--rt-bg) 85%);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);-webkit-mask-image:linear-gradient(to bottom,transparent,#000 70%);mask-image:linear-gradient(to bottom,transparent,#000 70%)}" +
                     ".rt-dock::after{content:'';position:absolute;left:0;right:0;top:0;bottom:0;z-index:-1;pointer-events:none;background:var(--rt-bg)}" +
                     ".rt-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}" +
@@ -4499,7 +4796,7 @@ class Relay {
                     ".airt-select{appearance:none;-webkit-appearance:none;background-color:var(--rt-chip);color:var(--rt-text);border:1px solid transparent;border-radius:999px;padding:4px 22px 4px 10px;font:inherit;font-size:12px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,var(--rt-muted) 50%),linear-gradient(135deg,var(--rt-muted) 50%,transparent 50%);background-position:calc(100% - 11px) 50%,calc(100% - 7px) 50%;background-size:4px 4px;background-repeat:no-repeat}.airt-select option{background:var(--rt-surface);color:var(--rt-text)}" +
                     ".airt-select:disabled{opacity:.4;cursor:default}" +
                     ".airt-input:focus{outline:2px solid var(--rt-accent-soft);outline-offset:1px;border-color:transparent !important}textarea.airt-input:focus{outline:none}" +
-                    ".airt-btn:hover{border-color:var(--rt-line2) !important;color:var(--rt-text) !important}"}
+                    ".airt-btn:hover{background:var(--rt-chip2) !important;color:var(--rt-text) !important}"}
             </style>
             <div className="rt-sr" role="status" aria-live="polite">
                 {announce}
@@ -4734,7 +5031,7 @@ class Relay {
                                 }
                                 setDragging(false)
                             }}
-                            className={"rt-composer" + (dragging ? " rt-drag" : "")}
+                            className={"rt-composer" + (dragging ? " rt-drag" : "") + (running ? " rt-working" : "")}
                             style={{
                                 maxWidth: 860,
                                 boxSizing: "border-box",
@@ -4764,7 +5061,7 @@ class Relay {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.13.2 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.13.3 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
@@ -5133,7 +5430,7 @@ class Relay {
                                 conn !== "connected"
                                     ? "Needs Roundtable Bridge on this computer"
                                     : !hasNew
-                                      ? "Update Roundtable Bridge to 0.13.2 to use this"
+                                      ? "Update Roundtable Bridge to 0.13.3 to use this"
                                       : "AI tabs stay together in one window that opens without taking focus"
                             }
                         />
@@ -5141,7 +5438,7 @@ class Relay {
                             {conn !== "connected"
                                 ? "Needs Roundtable Bridge on this computer. On your phone, this is set on each Mac."
                                 : !hasNew
-                                  ? "Update Roundtable Bridge to 0.13.2 to use this."
+                                  ? "Update Roundtable Bridge to 0.13.3 to use this."
                                   : "Claude, ChatGPT, Gemini and Muse tabs stay together in one separate window that opens without taking focus, so Roundtable stays in front while they answer."}
                         </div>
                     </div>
@@ -5436,219 +5733,556 @@ const inputStyle = {
 // (thinking, connecting, error and so on) as in the brand's agent states.
 
 // Lightweight, safe markdown for answers: React elements only, never raw HTML.
-// Headings, bold/italic, inline + fenced code, lists, https links, quotes, tables.
-function mdInline(text, keyBase) {
-    const out = []
-    const re = /(`[^`\n]+`)|\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|_([^_\n]+)_/g
-    let last = 0
-    let m
-    let i = 0
-    while ((m = re.exec(text))) {
-        if (m.index > last) out.push(text.slice(last, m.index))
-        const k = keyBase + "-" + i++
-        if (m[1])
-            out.push(
-                <code
-                    key={k}
-                    style={{
-                        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                        fontSize: ".88em",
-                        background: "var(--rt-raised)",
-                        borderRadius: 6,
-                        padding: "1px 5px",
-                    }}
-                >
-                    {m[1].slice(1, -1)}
-                </code>,
-            )
-        else if (m[2])
-            out.push(
-                <a key={k} href={m[3]} target="_blank" rel="noopener noreferrer" style={{ color: "var(--rt-accent-ink)", textUnderlineOffset: 3 }}>
-                    {mdInline(m[2], k)}
-                </a>,
-            )
-        else if (m[4] || m[5]) out.push(<strong key={k}>{mdInline(m[4] || m[5], k)}</strong>)
-        else out.push(<em key={k}>{mdInline(m[6] || m[7], k)}</em>)
-        last = m.index + m[0].length
-    }
-    if (last < text.length) out.push(text.slice(last))
-    return out
+// Headings, bold/italic/strikethrough, inline + fenced code, nested mixed
+// lists (ordered start preserved, task items, continuation lines), https
+// links, quotes, aligned tables, footnote definitions, and quiet superscript
+// citation markers like [1]. Text blocks sit at a comfortable 72ch; code and
+// tables may use the full card width.
+function mdInline(text, keyBase, depth) {
+const out = []
+const d = depth || 0
+if (d > 6) return [text]
+const re =
+/(?<esc>\\[\\`*_{}[\]()#+\-.!|~>])|(?<code>`{1,2}[^`\n]+?`{1,2})|\[(?<linkText>[^\]\n]+)\]\((?<linkUrl>https:\/\/(?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"]*")?\)|<(?<auto>https:\/\/[^\s<>]+)>|\*\*\*(?<bi1>[^*\n]+)\*\*\*|___(?<bi2>[^_\n]+)___|\*\*(?<b1>(?:[^*\n]|\*(?!\*))+)\*\*|__(?<b2>(?:[^_\n]|_(?!_))+?)__|~~(?<strike>[^~\n]+)~~|\*(?<i1>(?:[^*\n]|\*\*[^*\n]+\*\*)+)\*|(?<![A-Za-z0-9])_(?<i2>[^_\n]+)_(?![A-Za-z0-9])|\[\^?(?<cite>\d+(?:\s*,\s*\d+)*)\]|]*】/g
+let last = 0
+let m
+let i = 0
+while ((m = re.exec(text))) {
+if (m.index > last) out.push(text.slice(last, m.index))
+const k = keyBase + "-" + i++
+const g = m.groups
+if (g.esc) out.push(g.esc.slice(1))
+else if (g.code) {
+const ticks = /^`+/.exec(g.code)[0].length
+out.push(
+<code
+key={k}
+style={{
+fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+fontSize: ".88em",
+background: "var(--rt-raised)",
+borderRadius: 6,
+padding: "1px 5px",
+overflowWrap: "anywhere",
+}}
+>
+{g.code.slice(ticks, g.code.length - ticks).trim()}
+</code>,
+)
+} else if (g.linkText)
+out.push(
+<a
+key={k}
+href={g.linkUrl}
+target="_blank"
+rel="noopener noreferrer"
+style={{ color: "var(--rt-accent-ink)", textUnderlineOffset: 3, overflowWrap: "anywhere"}}
+>
+{mdInline(g.linkText, k, d + 1)}
+</a>,
+)
+else if (g.auto)
+out.push(
+<a
+key={k}
+href={g.auto}
+target="_blank"
+rel="noopener noreferrer"
+style={{ color: "var(--rt-accent-ink)", textUnderlineOffset: 3, overflowWrap: "anywhere"}}
+>
+{g.auto}
+</a>,
+)
+else if (g.bi1 || g.bi2)
+out.push(
+<strong key={k}>
+<em>{mdInline(g.bi1 || g.bi2, k, d + 1)}</em>
+</strong>,
+)
+else if (g.b1 || g.b2) out.push(<strong key={k}>{mdInline(g.b1 || g.b2, k, d + 1)}</strong>)
+else if (g.strike) out.push(<s key={k}>{mdInline(g.strike, k, d + 1)}</s>)
+else if (g.i1 || g.i2) out.push(<em key={k}>{mdInline(g.i1 || g.i2, k, d + 1)}</em>)
+else
+// Citation marker: quiet superscript number, no brackets, so it
+// reads as a source note rather than part of the sentence.
+out.push(
+<sup
+key={k}
+style={{
+fontSize: ".72em",
+lineHeight: 0,
+fontWeight: 600,
+color: "var(--rt-faint)",
+marginLeft: 1,
+whiteSpace: "nowrap",
+}}
+>
+{(g.cite || g.cite2).replace(/\s+/g, "")}
+</sup>,
+)
+last = m.index + m[0].length
+}
+if (last < text.length) out.push(text.slice(last))
+return out
+}
+// One table row split into cells: escaped pipes and pipes inside inline code
+// stay in their cell.
+function mdCells(row) {
+const cells = []
+let cur = ""
+let code = false
+const s = row.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "")
+for (let i = 0; i < s.length; i++) {
+const ch = s[i]
+if (ch === "\\" && s[i + 1] === "|") {
+cur += "|"
+i++
+} else if (ch === "`") {
+code =!code
+cur += ch
+} else if (ch === "|" &&!code) {
+cells.push(cur.trim())
+cur = ""
+} else cur += ch
+}
+cells.push(cur.trim())
+return cells
+}
+const MD_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/
+function mdIndent(line) {
+let n = 0
+for (const ch of line) {
+if (ch === " ") n++
+else if (ch === "\t") n += 4
+else break
+}
+return n
 }
 function AnswerText(props) {
-    const lines = String(props.text || "").split("\n")
-    const blocks = []
-    let i = 0
-    let key = 0
-    const para = (txt) => (
-        <p key={key++} style={{ margin: "0 0 10px", maxWidth: "72ch" }}>
-            {txt.split("\n").map((ln, j) => (
-                <span key={j}>
-                    {j > 0 && <br />}
-                    {mdInline(ln, "p" + key + "-" + j)}
-                </span>
-            ))}
-        </p>
-    )
-    while (i < lines.length) {
-        const line = lines[i]
-        if (!line.trim()) {
-            i++
-            continue
-        }
-        const fence = /^```/.test(line.trim())
-        if (fence) {
-            const buf = []
-            i++
-            while (i < lines.length && !/^```/.test(lines[i].trim())) buf.push(lines[i++])
-            i++
-            blocks.push(
-                <pre
-                    key={key++}
-                    className="airt-scroll"
-                    style={{
-                        margin: "0 0 12px",
-                        padding: "12px 14px",
-                        background: "var(--rt-bg)",
-                        border: "1px solid var(--rt-line)",
-                        borderRadius: 12,
-                        overflowX: "auto",
-                        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                        fontSize: 13,
-                        lineHeight: 1.55,
-                        whiteSpace: "pre",
-                    }}
-                >
-                    {buf.join("\n")}
-                </pre>,
-            )
-            continue
-        }
-        const head = /^(#{1,4})\s+(.*)$/.exec(line.trim())
-        if (head) {
-            const lvl = head[1].length
-            const Tag = lvl <= 2 ? "h3" : "h4"
-            blocks.push(
-                <Tag
-                    key={key++}
-                    style={{
-                        margin: blocks.length ? "16px 0 8px" : "0 0 8px",
-                        fontSize: lvl === 1 ? 19 : lvl === 2 ? 17 : 15,
-                        fontWeight: 650,
-                        fontFamily: HEAD,
-                        letterSpacing: "-0.01em",
-                        maxWidth: "72ch",
-                    }}
-                >
-                    {mdInline(head[2], "h" + key)}
-                </Tag>,
-            )
-            i++
-            continue
-        }
-        if (/^(-{3,}|\*{3,}|_{3,})$/.test(line.trim())) {
-            blocks.push(<hr key={key++} style={{ border: 0, borderTop: "1px solid var(--rt-line)", margin: "14px 0" }} />)
-            i++
-            continue
-        }
-        // Simple table: header row + --- separator row.
-        if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1]) && lines[i + 1].includes("-")) {
-            const cells = (r) =>
-                r
-                    .trim()
-                    .replace(/^\||\|$/g, "")
-                    .split("|")
-                    .map((c) => c.trim())
-            const headCells = cells(line)
-            i += 2
-            const rows = []
-            while (i < lines.length && lines[i].includes("|") && lines[i].trim()) rows.push(cells(lines[i++]))
-            blocks.push(
-                <div key={key++} className="airt-scroll" style={{ overflowX: "auto", margin: "0 0 12px" }}>
-                    <table style={{ borderCollapse: "collapse", fontSize: 13.5, lineHeight: 1.5 }}>
-                        <thead>
-                            <tr>
-                                {headCells.map((c, j) => (
-                                    <th
-                                        key={j}
-                                        style={{
-                                            textAlign: "left",
-                                            padding: "6px 12px 6px 0",
-                                            borderBottom: "1px solid var(--rt-line2)",
-                                            fontWeight: 650,
-                                            whiteSpace: "nowrap",
-                                        }}
-                                    >
-                                        {mdInline(c, "th" + key + "-" + j)}
-                                    </th>
-                                ))}
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {rows.map((r, ri) => (
-                                <tr key={ri}>
-                                    {r.map((c, j) => (
-                                        <td key={j} style={{ padding: "6px 12px 6px 0", borderBottom: "1px solid var(--rt-line)", verticalAlign: "top" }}>
-                                            {mdInline(c, "td" + key + "-" + ri + "-" + j)}
-                                        </td>
-                                    ))}
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </div>,
-            )
-            continue
-        }
-        if (/^\s*>\s?/.test(line)) {
-            const buf = []
-            while (i < lines.length && /^\s*>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ""))
-            blocks.push(
-                <blockquote
-                    key={key++}
-                    style={{
-                        margin: "0 0 12px",
-                        padding: "2px 0 2px 14px",
-                        borderLeft: "3px solid var(--rt-accent-soft)",
-                        color: "var(--rt-muted)",
-                        maxWidth: "72ch",
-                    }}
-                >
-                    {buf.map((ln, j) => (
-                        <div key={j}>{mdInline(ln, "q" + key + "-" + j)}</div>
-                    ))}
-                </blockquote>,
-            )
-            continue
-        }
-        const ul = /^\s*[-*+]\s+/.test(line)
-        const ol = /^\s*\d+[.)]\s+/.test(line)
-        if (ul || ol) {
-            const items = []
-            const test = ul ? /^\s*[-*+]\s+/ : /^\s*\d+[.)]\s+/
-            while (i < lines.length && test.test(lines[i])) items.push(lines[i++].replace(test, ""))
-            const Tag = ul ? "ul" : "ol"
-            blocks.push(
-                <Tag key={key++} style={{ margin: "0 0 12px", paddingLeft: 22, maxWidth: "72ch" }}>
-                    {items.map((it, j) => (
-                        <li key={j} style={{ marginBottom: 4 }}>
-                            {mdInline(it, "li" + key + "-" + j)}
-                        </li>
-                    ))}
-                </Tag>,
-            )
-            continue
-        }
-        const buf = [line]
-        i++
-        while (
-            i < lines.length &&
-            lines[i].trim() &&
-            !/^(#{1,4}\s|```|\s*>\s?|\s*[-*+]\s+|\s*\d+[.)]\s+)/.test(lines[i])
-        )
-            buf.push(lines[i++])
-        blocks.push(para(buf.join("\n")))
-    }
-    return <div>{blocks}</div>
+const lines = String(props.text || "").replace(/\r\n?/g, "\n").split("\n")
+const blocks = []
+let i = 0
+let key = 0
+const para = (txt) => (
+<p key={key++} style={{ margin: "0 0 10px", maxWidth: "72ch"}}>
+{txt.split("\n").map((ln, j) => (
+<span key={j}>
+{j > 0 && <br />}
+{mdInline(ln, "p" + key + "-" + j)}
+</span>
+))}
+</p>
+)
+const isTableStart = (j) => {
+if (j + 1 >= lines.length ||!lines[j].includes("|")) return false
+const sep = mdCells(lines[j + 1])
+return sep.length > 0 && sep.every((c) => /^:?-{1,}:?$/.test(c)) && lines[j + 1].includes("-")
+}
+// A list block: items at any indent, indented continuation lines, and
+// blank lines only when the list plainly continues after them. A blank
+// line followed by an ordered item restarting at (or below) the number
+// already reached ends the list, so repeated "1." sections from a
+// provider stay separate lists; a heading or paragraph between lists
+// ends it too, because neither is an item or an indented continuation.
+const parseList = () => {
+const items = []
+let loose = false
+while (i < lines.length) {
+const line = lines[i]
+if (!line.trim()) {
+let j = i
+while (j < lines.length &&!lines[j].trim()) j++
+if (j >= lines.length) break
+const next = MD_ITEM.exec(lines[j])
+const nextIndent = mdIndent(lines[j])
+if (next) {
+const indent = mdIndent(lines[j])
+const ordered = /\d/.test(next[2])
+const num = ordered? parseInt(next[2], 10): 0
+const base = items.length? items[0].indent: indent
+const prevSame = [...items].reverse().find((it) => it.indent <= indent + 1)
+if (ordered && indent <= base + 1 && prevSame && prevSame.ordered && num <= prevSame.num) break
+loose = true
+i = j
+continue
+}
+if (items.length && nextIndent >= 2 &&!/^\s*(#{1,6}\s|```|~~~)/.test(lines[j])) {
+loose = true
+items[items.length - 1].parts.push("")
+i = j
+continue
+}
+break
+}
+const m = MD_ITEM.exec(line)
+if (m &&!/^(-{3,}|\*{3,}|_{3,})$/.test(line.trim())) {
+const ordered = /\d/.test(m[2])
+let content = m[3]
+let task = null
+const tm = /^\[([ xX])\]\s+(.*)$/.exec(content)
+if (tm) {
+task = tm[1].toLowerCase() === "x"
+content = tm[2]
+}
+items.push({
+indent: mdIndent(line),
+ordered,
+num: ordered? parseInt(m[2], 10): 0,
+task,
+parts: [content],
+children: [],
+parent: null,
+})
+i++
+continue
+}
+// Indented continuation of the last item (wrapped text or a
+// second paragraph). Unindented text is a new paragraph and
+// ends the list.
+if (items.length && mdIndent(line) >= 2 &&!/^\s*(#{1,6}\s|```|~~~)/.test(line)) {
+const lastItem = items[items.length - 1]
+const txt = line.trim()
+if (lastItem.parts[lastItem.parts.length - 1] === "") lastItem.parts[lastItem.parts.length - 1] = txt
+else lastItem.parts[lastItem.parts.length - 1] += "\n" + txt
+i++
+continue
+}
+break
+}
+// Nest by indent, tolerating the 2-space (ul) and 3-space (ol)
+// steps providers mix: within a space of the previous item's indent
+// is the same level, deeper is its child, shallower pops back up.
+const root = { children: [], indent: -Infinity, parent: null}
+const stack = [root]
+items.forEach((item) => {
+let parent = root
+while (stack.length > 1) {
+const top = stack[stack.length - 1]
+if (item.indent > top.indent + 1) {
+parent = top
+break
+}
+if (item.indent >= top.indent - 1) {
+parent = top.parent || root
+stack.pop()
+break
+}
+stack.pop()
+}
+item.parent = parent
+parent.children.push(item)
+stack.push(item)
+})
+const renderItems = (children, keyBase, top) => {
+const out = []
+let j = 0
+while (j < children.length) {
+const ordered = children[j].ordered
+const group = []
+while (j < children.length && children[j].ordered === ordered) group.push(children[j++])
+const Tag = ordered? "ol": "ul"
+out.push(
+<Tag
+key={keyBase + "-" + out.length}
+start={ordered? group[0].num: undefined}
+style={{
+margin: top? "0 0 12px": "5px 0 3px",
+paddingLeft: ordered? 26: 22,
+maxWidth: top? "72ch": undefined,
+}}
+>
+{group.map((item, gi) => (
+<li
+key={gi}
+style={{
+marginBottom: loose? 7: 3,
+listStyle: item.task!== null? "none": undefined,
+marginLeft: item.task!== null? (ordered? -26: -22): undefined,
+}}
+>
+{item.task!== null && (
+<span
+aria-label={item.task? "Done": "Not done"}
+style={{
+display: "inline-flex",
+alignItems: "center",
+justifyContent: "center",
+width: 16,
+height: 16,
+borderRadius: 5,
+marginRight: 7,
+verticalAlign: -2,
+fontSize: 11,
+fontWeight: 700,
+lineHeight: 1,
+background: item.task? "var(--rt-accent-bg)": "var(--rt-chip)",
+color: "var(--rt-accent-ink)",
+}}
+>
+{item.task? "✓": ""}
+</span>
+)}
+{item.parts.map((part, pi) =>
+pi === 0? (
+<span key={pi}>
+{part.split("\n").map((ln, lj) => (
+<span key={lj}>
+{lj > 0 && <br />}
+{mdInline(ln, keyBase + "-li" + gi + "-" + lj)}
+</span>
+))}
+</span>
+): (
+<div key={pi} style={{ marginTop: 6}}>
+{part.split("\n").map((ln, lj) => (
+<span key={lj}>
+{lj > 0 && <br />}
+{mdInline(ln, keyBase + "-li" + gi + "p" + pi + "-" + lj)}
+</span>
+))}
+</div>
+),
+)}
+{item.children.length > 0 && renderItems(item.children, keyBase + "-n" + gi, false)}
+</li>
+))}
+</Tag>,
+)
+}
+return out
+}
+return <div key={key++}>{renderItems(root.children, "list" + key, true)}</div>
+}
+while (i < lines.length) {
+const line = lines[i]
+if (!line.trim()) {
+i++
+continue
+}
+const fence = /^\s*(```+|~~~+)/.exec(line)
+if (fence) {
+const mark = fence[1][0]
+const buf = []
+i++
+while (i < lines.length &&!new RegExp("^\\s*" + (mark === "`"? "```": "~~~")).test(lines[i])) buf.push(lines[i++])
+i++
+blocks.push(
+<pre
+key={key++}
+className="airt-scroll"
+style={{
+margin: "0 0 12px",
+padding: "12px 14px",
+background: "var(--rt-bg)",
+borderRadius: 12,
+overflowX: "auto",
+fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+fontSize: 13,
+lineHeight: 1.55,
+whiteSpace: "pre",
+}}
+>
+{buf.join("\n")}
+</pre>,
+)
+continue
+}
+const head = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line.trim())
+const setext =
+!head && i + 1 < lines.length &&!MD_ITEM.test(line) && /^(=+|-+)\s*$/.test(lines[i + 1].trim()) && line.trim().length > 0
+? lines[i + 1].trim()[0] === "="
+? 1
+: 2
+: 0
+if (head || setext) {
+const lvl = head? head[1].length: setext
+const Tag = lvl <= 2? "h3": lvl === 3? "h4": lvl === 4? "h5": "h6"
+blocks.push(
+<Tag
+key={key++}
+style={{
+margin: blocks.length? (lvl <= 2? "20px 0 8px": "16px 0 6px"): "0 0 8px",
+fontSize: lvl === 1? 20: lvl === 2? 18: lvl === 3? 16: lvl === 4? 15: 14,
+lineHeight: 1.35,
+fontWeight: 650,
+fontFamily: HEAD,
+letterSpacing: "-0.01em",
+maxWidth: "72ch",
+}}
+>
+{mdInline(head? head[2]: line.trim(), "h" + key)}
+</Tag>,
+)
+i += setext? 2: 1
+continue
+}
+if (/^(-{3,}|\*{3,}|_{3,})$/.test(line.trim())) {
+blocks.push(<hr key={key++} style={{ border: 0, borderTop: "1px solid var(--rt-line)", margin: "16px 0"}} />)
+i++
+continue
+}
+const footnote = /^\[\^(\d+)\]:\s*(.*)$/.exec(line.trim())
+if (footnote) {
+const notes = []
+while (i < lines.length) {
+const fm = /^\[\^(\d+)\]:\s*(.*)$/.exec(lines[i].trim())
+if (!fm) break
+notes.push(fm)
+i++
+}
+blocks.push(
+<div key={key++} style={{ margin: "0 0 12px", maxWidth: "72ch", fontSize: 13, lineHeight: 1.55, color: "var(--rt-muted)"}}>
+{notes.map((fm, j) => (
+<div key={j} style={{ marginBottom: 3}}>
+<sup style={{ fontSize: ".78em", fontWeight: 600, color: "var(--rt-faint)", marginRight: 5}}>{fm[1]}</sup>
+{mdInline(fm[2], "fn" + key + "-" + j)}
+</div>
+))}
+</div>,
+)
+continue
+}
+if (isTableStart(i)) {
+const headCells = mdCells(line)
+const aligns = mdCells(lines[i + 1]).map((c) =>
+c.startsWith(":") && c.endsWith(":")? "center": c.endsWith(":")? "right": "left",
+)
+i += 2
+const rows = []
+while (i < lines.length && lines[i].trim() && lines[i].includes("|")) rows.push(mdCells(lines[i++]))
+const cellStyle = (j, headRow) => ({
+textAlign: aligns[j] || "left",
+padding: headRow? "7px 14px 7px 0": "6px 14px 6px 0",
+paddingLeft: j === 0? 0: undefined,
+paddingRight: j === headCells.length - 1? 0: 14,
+borderBottom: "1px solid " + (headRow? "var(--rt-line2)": "var(--rt-line)"),
+fontWeight: headRow? 650: undefined,
+verticalAlign: "top",
+minWidth: 72,
+})
+blocks.push(
+<div key={key++} className="airt-scroll" style={{ overflowX: "auto", margin: "0 0 14px"}}>
+<table style={{ borderCollapse: "collapse", fontSize: 13.5, lineHeight: 1.5}}>
+<thead>
+<tr>
+{headCells.map((c, j) => (
+<th key={j} style={cellStyle(j, true)}>
+{mdInline(c, "th" + key + "-" + j)}
+</th>
+))}
+</tr>
+</thead>
+<tbody>
+{rows.map((r, ri) => (
+<tr key={ri}>
+{headCells.map((_, j) => (
+<td key={j} style={cellStyle(j, false)}>
+{mdInline(r[j] || "", "td" + key + "-" + ri + "-" + j)}
+</td>
+))}
+</tr>
+))}
+</tbody>
+</table>
+</div>,
+)
+continue
+}
+if (/^\s*>\s?/.test(line)) {
+const buf = []
+while (i < lines.length && /^\s*>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ""))
+blocks.push(
+<blockquote
+key={key++}
+style={{
+margin: "0 0 12px",
+padding: "2px 0 2px 14px",
+borderLeft: "3px solid var(--rt-accent-soft)",
+color: "var(--rt-muted)",
+maxWidth: "72ch",
+}}
+>
+<AnswerText text={buf.join("\n")} />
+</blockquote>,
+)
+continue
+}
+if (MD_ITEM.test(line)) {
+blocks.push(parseList())
+continue
+}
+const buf = [line]
+i++
+while (
+i < lines.length &&
+lines[i].trim() &&
+!/^(#{1,6}\s|```|~~~|\s*>\s?)/.test(lines[i]) &&
+!MD_ITEM.test(lines[i]) &&
+!isTableStart(i) &&
+!/^\[\^\d+\]:/.test(lines[i].trim())
+)
+buf.push(lines[i++])
+blocks.push(para(buf.join("\n")))
+}
+return <div style={{ minWidth: 0}}>{blocks}</div>
+}
+// Quiet Sources row under an answer: numbered soft-fill chips, no stroke.
+// Renders nothing when the answer cited nothing.
+function CitationsRow(props) {
+const citations = cleanCitations(props.citations) || []
+if (!citations.length) return null
+return (
+<div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, padding: "2px 16px 10px"}}>
+<span
+style={{
+fontSize: 11,
+fontWeight: 650,
+letterSpacing: ".06em",
+textTransform: "uppercase",
+color: C.faint,
+marginRight: 2,
+}}
+>
+Sources
+</span>
+{citations.map((c, j) => {
+let domain = ""
+try {
+domain = new URL(c.url).hostname.replace(/^www\./, "")
+} catch (e) {}
+const label = c.title && c.title.toLowerCase()!== domain.toLowerCase()? c.title: domain
+return (
+<a
+key={c.url}
+className="airt-btn"
+href={c.url}
+target="_blank"
+rel="noopener noreferrer"
+title={c.title? c.title + " — " + c.url: c.url}
+style={{
+display: "inline-flex",
+alignItems: "center",
+gap: 6,
+maxWidth: "100%",
+boxSizing: "border-box",
+background: C.chip,
+border: "1px solid transparent",
+borderRadius: 999,
+padding: "5px 11px",
+fontSize: 12,
+lineHeight: 1.35,
+color: C.muted,
+textDecoration: "none",
+}}
+>
+<span style={{ color: C.accentInk, fontWeight: 700, flexShrink: 0}}>{j + 1}</span>
+<span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 260}}>{label}</span>
+{label!== domain && domain && <span style={{ color: C.faint, flexShrink: 0}}>{domain}</span>}
+</a>
+)
+})}
+</div>
+)
 }
 const BLOCK_POS = [
     [29, 29],

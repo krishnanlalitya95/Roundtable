@@ -30,8 +30,26 @@
   let activeRun = null;
   const streamApi = () => (typeof RTStream !== "undefined" ? RTStream : null);
   const squashText = (v) => (v || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
-  // Longer wins; on a tie the first (DOM) text wins, as it's formatted.
-  const betterText = (a, b) => ((b || "").length > (a || "").length ? b : a || "");
+  // Formatting-aware best-of (RTStream.betterText): a markdown-rich read is
+  // never passed over for a flattened one of similar length. Length-only
+  // is the fallback if stream.js somehow didn't load.
+  const betterText = (a, b) => {
+    const api = streamApi();
+    if (api && api.betterText) return api.betterText(a, b);
+    return (b || "").length > (a || "").length ? b : a || "";
+  };
+  // Stream + DOM source links for a run, cleaned/deduped/capped.
+  function citationsFor(run, includeDom) {
+    const api = streamApi();
+    if (!api || !api.mergeCitations) return [];
+    let dom = [];
+    if (includeDom) {
+      try {
+        dom = replyCitations();
+      } catch (e) {}
+    }
+    return api.mergeCitations((run && run.stream.citations) || [], dom, { provider: providerId });
+  }
 
   function reportStreamProgress(run) {
     const st = run.stream;
@@ -40,14 +58,16 @@
     // side request during model/tool setup must not pose as the answer.
     if (run.terminal || run.stopped || !run.freshFn || !st.text || st.text === st.lastReported) return;
     const dom = run.freshFn && run.freshFn() ? lastResponseText() : "";
-    if (st.text.length <= dom.length) return;
+    // Only report the stream read when it actually beats the DOM read
+    // (formatting counts, not just length).
+    if (betterText(dom, st.text) !== st.text) return;
     st.lastReported = st.text;
     st.lastReportAt = Date.now();
-    report("progress", { jobId: run.jobId, status: "writing", text: st.text, warning: run.warnFn ? run.warnFn() : undefined });
+    report("progress", { jobId: run.jobId, status: "writing", text: st.text, citations: citationsFor(run, !!dom), warning: run.warnFn ? run.warnFn() : undefined });
   }
   function considerStreamText(run, text) {
     const st = run.stream;
-    if (!text || text.length <= st.text.length) return;
+    if (!text || text === st.text || betterText(st.text, text) !== text) return;
     // The stream can echo the prompt back (user turn, generic payloads);
     // that is never the answer.
     if (squashText(text) === squashText(run.prompt)) return;
@@ -84,11 +104,15 @@
         }
         const res = parser.feed(d.text);
         for (const url of api.mediaUrls(d.text)) st.media.add(url);
+        if (res && res.citations && res.citations.length && api.mergeCitations)
+          st.citations = api.mergeCitations(st.citations || [], res.citations, { provider: providerId });
         if (res && res.text) considerStreamText(run, res.text);
       } else if (d.kind === "end" || d.kind === "error") {
         const parser = st.parsers.get(id);
         if (parser && parser.flush) {
           const res = parser.flush();
+          if (res && res.citations && res.citations.length && api.mergeCitations)
+            st.citations = api.mergeCitations(st.citations || [], res.citations, { provider: providerId });
           if (res && res.text) considerStreamText(run, res.text);
         }
         st.active = Math.max(0, st.active - 1);
@@ -265,10 +289,27 @@
     }
     return parts.join(" ").replace(/ *\n */g, "\n").trim();
   }
+  const matchesNotAnswer = (el) => {
+    for (const sel of NOT_ANSWER) {
+      try {
+        if (el.matches && el.matches(sel)) return true;
+      } catch (e) {}
+    }
+    return false;
+  };
+  const trimUiLines = (text) => {
+    const lines = (text || "").split("\n");
+    while (lines.length && (!lines[0].trim() || UI_LINES.test(lines[0].trim()))) lines.shift();
+    while (lines.length && (!lines[lines.length - 1].trim() || UI_LINES.test(lines[lines.length - 1].trim()))) lines.pop();
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  };
   function answerText(el) {
+    if (!el) return "";
+    // Plain fallback: rendered text, or a DOM text walk when the tab is
+    // hidden and innerText comes back empty/partial (see domText).
     const rendered = el.innerText || "";
-    const plain = domText(el);
-    let text = plain.length > rendered.trim().length * 1.4 ? plain : rendered;
+    const plainDom = domText(el);
+    let plain = plainDom.length > rendered.trim().length * 1.4 ? plainDom : rendered;
     for (const sel of NOT_ANSWER) {
       let parts = [];
       try {
@@ -278,13 +319,57 @@
       }
       for (const part of parts) {
         const t = (part.innerText || part.textContent || "").trim();
-        if (t && t.length < text.length) text = text.replace(t, "");
+        if (t && t.length < plain.length) plain = plain.replace(t, "");
       }
     }
-    const lines = text.split("\n");
-    while (lines.length && (!lines[0].trim() || UI_LINES.test(lines[0].trim()))) lines.shift();
-    while (lines.length && (!lines[lines.length - 1].trim() || UI_LINES.test(lines[lines.length - 1].trim()))) lines.pop();
-    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    plain = trimUiLines(plain);
+    // Markdown from the DOM tree: headings, bold, lists, tables, code and
+    // links survive, in hidden tabs too. The plain read stays the
+    // fallback when conversion is empty or drastically shorter
+    // (betterText's 85% rule: a much longer plain read wins).
+    const api = streamApi();
+    if (api && api.htmlToMarkdown) {
+      try {
+        const md = trimUiLines(
+          api.htmlToMarkdown(el, { shouldSkip: matchesNotAnswer, baseUrl: location.href })
+        );
+        if (md) return betterText(plain, md);
+      } catch (e) {
+        /* conversion hiccup: the plain read stands */
+      }
+    }
+    return plain;
+  }
+  // Source links in the latest reply turn(s). The whole turn container is
+  // searched, not just the text element: sources panels/chips often sit
+  // below the answer text. Thinking/screen-reader chrome is skipped, but
+  // button-like source cards are not.
+  const CITATION_SKIP = NOT_ANSWER.filter((s) => s !== "button" && s !== "[role='button']" && s !== "details");
+  function replyCitations() {
+    const api = streamApi();
+    if (!api || !api.citationsFromNode) return [];
+    const parts = replyParts();
+    const boxes = parts.length ? parts.map(turnContainer).filter(Boolean) : [];
+    let out = [];
+    for (const box of boxes) {
+      out = api.mergeCitations(
+        out,
+        api.citationsFromNode(box, {
+          provider: providerId,
+          baseUrl: location.href,
+          shouldSkip: (el) => {
+            for (const sel of CITATION_SKIP) {
+              try {
+                if (el.matches && el.matches(sel)) return true;
+              } catch (e) {}
+            }
+            return false;
+          },
+        }),
+        { provider: providerId }
+      );
+    }
+    return out;
   }
 
   // The latest reply as a list of elements. Usually one; on sites that send one answer
@@ -1157,7 +1242,7 @@
       freshFn: null,
       stopPromise: new Promise((r) => (stopResolve = r)),
       stopResolve,
-      stream: { parsers: new Map(), text: "", media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
+      stream: { parsers: new Map(), text: "", citations: [], media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
     };
     const runState = activeRun;
     const throwIfStopped = () => {
@@ -1183,7 +1268,7 @@
       try {
         domText = runState.freshFn && runState.freshFn() ? lastResponseText() : "";
       } catch (e) {}
-      report("stopped", { jobId, text: betterText(betterText(domText, partialText), runState.stream.text), warning: warn(), media, chatUrl: location.href });
+      report("stopped", { jobId, text: betterText(betterText(domText, partialText), runState.stream.text), citations: citationsFor(runState, !!(runState.freshFn && runState.freshFn())), warning: warn(), media, chatUrl: location.href });
     };
     // Tells Roundtable every 20 seconds that this tab is still working, so it can
     // tell a slow answer from one that was lost.
@@ -1298,14 +1383,17 @@
         // formatted and catches what the parser missed.
         const t = betterText(fresh ? lastResponseText() : "", runState.stream.text);
         const media = fresh ? replyMedia() : [];
-        const sig = t + "|" + media.length + "|" + mediaSig(media);
+        // Sources count towards stability too: a sources panel landing
+        // after the text settles must not be cut off.
+        const cites = citationsFor(runState, fresh);
+        const sig = t + "|" + media.length + "|" + mediaSig(media) + "|" + cites.map((c) => c.url).join(",");
         if (sig !== lastSig) {
           lastSig = sig;
           stableSince = Date.now();
           if (t !== lastText) {
             lastText = t;
             partialText = t;
-            report("progress", { jobId, status: "writing", text: t, warning: warn() });
+            report("progress", { jobId, status: "writing", text: t, citations: cites, warning: warn() });
           }
           continue;
         }
@@ -1393,13 +1481,13 @@
         return;
       }
       runState.terminal = true;
-      report("done", { jobId, text: lastText, warning: warn(), media, chatUrl: location.href });
+      report("done", { jobId, text: lastText, citations: citationsFor(runState, isFresh()), warning: warn(), media, chatUrl: location.href });
     } catch (e) {
       if (runState.stopped) {
         await reportStopped().catch(() => {});
       } else if (!runState.terminal) {
         runState.terminal = true;
-        report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+        report("error", { jobId, error: e.message || String(e), citations: citationsFor(runState, !!(runState.freshFn && runState.freshFn())), chatUrl: location.href });
       }
     } finally {
       clearInterval(beat);
@@ -1415,25 +1503,36 @@
   // prompt's turn, take the reply after it, wait for generating to settle,
   // and report done/stopped/error exactly like a normal run. Partial
   // streamed text from before the reload is the floor, never lost.
-  async function recoverRun({ jobId, prompt, mode, partialText }) {
+  //
+  // Fetch-again (fetch: true) is the same re-read asked for explicitly:
+  // the background worker opened/reused the chat tab, and this only reads
+  // the latest reply matching the prompt — it never types or sends it.
+  // With no prompt (a history chat), the latest assistant reply is taken.
+  async function recoverRun({ jobId, prompt, mode, partialText, partialCitations, fetch: isFetch }) {
     if (busy) return; // original run survived (SPA navigation); it owns the job
     busy = true;
     const warnings = [];
     const warn = () => (warnings.length ? warnings.join(" ") : undefined);
     let stopResolve = null;
+    const hasReply = () => replyParts().length > 0 && !!(lastResponseText() || replyMedia().length);
     const matched = () => {
       const users = userTurns();
       const last = users.length ? users[users.length - 1] : null;
-      if (last && echoesPrompt(last, prompt)) return true;
+      if (prompt && last && echoesPrompt(last, prompt)) return true;
       const text = lastResponseText();
       if (partialText && text && squash(text).includes(squash(partialText).slice(0, 80))) return true;
+      // Fetch-again in the chat the background worker opened: the latest
+      // assistant reply is the one asked for, prompt echo or not (the
+      // echo can differ when context was prepended). No prompt at all
+      // (history) likewise means the latest reply.
+      if ((isFetch || !prompt) && hasReply()) return true;
       return false;
     };
     activeRun = {
       jobId, prompt, stopped: false, terminal: false, warnFn: warn,
       freshFn: () => matched() && replyParts().length > 0,
       stopPromise: new Promise((r) => (stopResolve = r)), stopResolve,
-      stream: { parsers: new Map(), text: partialText || "", media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
+      stream: { parsers: new Map(), text: partialText || "", citations: Array.isArray(partialCitations) ? partialCitations : [], media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },
     };
     const runState = activeRun;
     currentPrompt = prompt || "";
@@ -1443,17 +1542,23 @@
     }, 20000);
     const best = () => betterText(betterText(matched() ? lastResponseText() : "", partialText || ""), runState.stream.text);
     try {
-      report("progress", { jobId, status: partialText ? "writing" : "sent", text: partialText || "" });
+      report("progress", { jobId, status: isFetch || partialText ? "writing" : "sent", text: partialText || "", citations: citationsFor(runState, false) });
       // Give the reloaded page time to render the chat and our turn.
       const found = await waitFor(() => matched() || signedOut(), 90000, 500);
       if (runState.stopped) throw new Error("Stopped.");
-      if (!found || signedOut()) {
+      if (!found || !matched()) {
+        if (signedOut())
+          throw new Error("You’re signed out of " + P.name + ". Sign in on " + P.host + " in this browser, then " + (isFetch ? "fetch again." : "send again."));
         if (partialText) {
           runState.terminal = true;
-          report("done", { jobId, text: partialText, media: [], warning: "The " + P.name + " tab reloaded while answering, so this may be incomplete. Open the chat there to check.", chatUrl: location.href });
+          report("done", { jobId, text: partialText, citations: citationsFor(runState, false), media: [], warning: "The " + P.name + " tab reloaded while answering, so this may be incomplete. Open the chat there to check.", chatUrl: location.href });
           return;
         }
-        throw new Error("The " + P.name + " tab reloaded while it was answering, and Roundtable couldn’t find the reply after retrying. Open the chat there to see it.");
+        throw new Error(
+          isFetch
+            ? "Roundtable couldn’t find that reply on " + P.name + ". Open the chat there to check it finished, then fetch again."
+            : "The " + P.name + " tab reloaded while it was answering, and Roundtable couldn’t find the reply after retrying. Open the chat there to see it."
+        );
       }
       const wantsMedia = mode === "image" || mode === "video" || mode === "gif";
       const deadline = Date.now() + (mode === "video" || mode === "gif" ? 20 : 12) * 60 * 1000;
@@ -1466,10 +1571,11 @@
         if (generating) sawGenerating = true;
         const t = best();
         const media = matched() ? replyMedia() : [];
-        const sig = t + "|" + media.length;
+        const cites = citationsFor(runState, matched());
+        const sig = t + "|" + media.length + "|" + cites.map((c) => c.url).join(",");
         if (sig !== lastSig) {
           lastSig = sig; stableSince = Date.now();
-          if (t) report("progress", { jobId, status: "writing", text: t, warning: warn() });
+          if (t) report("progress", { jobId, status: "writing", text: t, citations: cites, warning: warn() });
           continue;
         }
         if (!t && !media.length) {
@@ -1496,20 +1602,34 @@
       const raw = mergedRawMedia(runState, matched() ? replyMedia() : []);
       const media = raw.length ? await packMedia(raw).catch(() => []) : [];
       if (media.warning) warnings.push(media.warning);
+      // Fetch-again also collects files the AI made (the reload-recovery
+      // path leaves them, as before, to avoid surprise downloads).
+      if (isFetch && !runState.stopped && matched()) {
+        const parts = replyParts().length ? replyParts().map(turnContainer).filter(Boolean) : [lastTurn()].filter(Boolean);
+        const collected = parts.length ? await collectFiles(parts).catch(() => ({ files: [], warning: "" })) : { files: [], warning: "" };
+        if (collected.warning) warnings.push(collected.warning);
+        const fromCode = collected.files.length ? [] : codeFiles(parts, prompt);
+        const seenNames = new Set(media.map((m) => m.name));
+        for (const f of collected.files.concat(fromCode)) if (!seenNames.has(f.name)) media.push(f);
+      }
       if (runState.stopped) {
         runState.terminal = true;
-        report("stopped", { jobId, text, warning: warn(), media, chatUrl: location.href });
+        report("stopped", { jobId, text, citations: citationsFor(runState, matched()), warning: warn(), media, chatUrl: location.href });
         return;
       }
       if (!text && !media.length)
-        throw new Error("The " + P.name + " tab reloaded while it was answering, and no reply came back. Open the chat there to see it.");
+        throw new Error(
+          isFetch
+            ? "Roundtable couldn’t find that reply on " + P.name + ". Open the chat there to check it finished, then fetch again."
+            : "The " + P.name + " tab reloaded while it was answering, and no reply came back. Open the chat there to see it."
+        );
       runState.terminal = true;
-      report("done", { jobId, text, warning: warn(), media, chatUrl: location.href });
+      report("done", { jobId, text, citations: citationsFor(runState, matched()), warning: warn(), media, chatUrl: location.href });
     } catch (e) {
       if (!runState.terminal) {
         runState.terminal = true;
-        if (runState.stopped) report("stopped", { jobId, text: best(), warning: warn(), media: [], chatUrl: location.href });
-        else report("error", { jobId, error: e.message || String(e), chatUrl: location.href });
+        if (runState.stopped) report("stopped", { jobId, text: best(), citations: citationsFor(runState, matched()), warning: warn(), media: [], chatUrl: location.href });
+        else report("error", { jobId, error: e.message || String(e), citations: citationsFor(runState, matched()), chatUrl: location.href });
       }
     } finally {
       clearInterval(beat);
@@ -1615,7 +1735,9 @@
     let total = 0;
     const turns = [];
     for (const k of kept) {
-      const text = (k.el.innerText || "").trim().slice(0, 20000);
+      // Assistant turns keep their formatting as markdown; user turns are
+      // plain typed text.
+      const text = (k.role === "assistant" ? answerText(k.el) : (k.el.innerText || "").trim()).slice(0, 20000);
       if (!text) continue;
       total += text.length;
       if (total > 200000) break;
@@ -1917,8 +2039,24 @@
     }
     if (msg.type === "recover") {
       // Ack even when busy: the original run survived navigation and owns it.
-      sendResponse({ ok: true, recovering: !busy });
+      sendResponse({ ok: true, recovering: !busy, busyJobId: busy && activeRun ? activeRun.jobId : null });
       if (!busy) recoverRun(msg);
+      return;
+    }
+    if (msg.type === "fetch") {
+      // Fetch-again: re-read the latest reply in this chat. Never types
+      // or sends the prompt. Busy means another job owns this tab.
+      if (busy) {
+        sendResponse({
+          ok: false,
+          busy: true,
+          busyJobId: activeRun ? activeRun.jobId : null,
+          error: P.name + " is still answering another message in this tab, so Roundtable can’t fetch this reply yet. Wait for it to finish, then fetch again.",
+        });
+        return;
+      }
+      sendResponse({ ok: true, fetching: true });
+      recoverRun({ ...msg, fetch: true });
       return;
     }
     if (msg.type === "stop") {
