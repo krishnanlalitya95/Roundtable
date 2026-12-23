@@ -355,6 +355,7 @@ function airtProviderForHost(host) {
     if (!host.includes(".") || host === "localhost") return null;
     if (providerHost && (host === providerHost || host.endsWith("." + providerHost))) return null;
     if (CITATION_HOST_BLOCK.test(host)) return null;
+    if (/bard-robins|media_gen_templates|img_effect/i.test(u.pathname)) return null;
     if (host === "gemini.google.com" || host === "accounts.google.com") return null;
     if (CITATION_FILE_EXT.test(u.pathname)) return null;
     u.hash = "";
@@ -475,6 +476,59 @@ function airtProviderForHost(host) {
     return mergeCitations(found, opts || {});
   }
 
+
+  // ---------- Protocol junk guard ----------
+  // Gemini's batchexecute (and Muse's payloads) double-encode: the longest
+  // JSON string in a chunk is often an inner protocol blob —
+  // `]]],["style",null,null,[[["<uuid>",["@creator"],"https://www.gstatic.com/
+  // bard-robins/media_gen_templates/...webp"]],... "img_effect",...]` — which
+  // is letter-dense enough to pass a naive prose check and, being long, beat
+  // the real caption/DOM read and rendered raw in the card (image mode,
+  // 2026-12-23). Junk is recognised by plumbing markers and by JSON density:
+  // repeated nulls, quoted-comma fragments, nested array brackets, UUIDs.
+  // Real prose/markdown — even code-heavy answers — does not look like this:
+  // code has no `",null,"` runs and no template-creator markers.
+  const PROTOCOL_MARKERS =
+    /media_gen_templates|bard-robins|img_effect|media[_-]?gen[_-]?templates/i;
+  function isProtocolJunk(text) {
+    if (typeof text !== "string" || !text) return false;
+    if (PROTOCOL_MARKERS.test(text)) return true;
+    const len = text.length;
+    const count = (re) => (text.match(re) || []).length;
+    const nulls = count(/,null(?=[,\]])/g) + count(/\[null(?=[,\]])/g);
+    const quotedCommas = count(/"\s*,\s*"/g);
+    const nestBrackets = count(/\[\[|\]\]/g);
+    const uuids = count(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi);
+    const jsonPunct = count(/[\[\]{}"]/g);
+    if (nulls >= 3) return true;
+    if (uuids >= 2 && (nulls >= 1 || nestBrackets >= 2 || quotedCommas >= 2)) return true;
+    if (quotedCommas >= 4 && nestBrackets >= 2) return true;
+    if (nestBrackets >= 4 && (nulls >= 1 || quotedCommas >= 2)) return true;
+    // Starts like an array fragment and stays punctuation-dense.
+    if (/^\s*[\]}]/.test(text) && jsonPunct / len > 0.06) return true;
+    if (len > 200 && jsonPunct / len > 0.12 && quotedCommas >= 3) return true;
+    return false;
+  }
+  // Plausible answer prose for the generic (Gemini/Muse) parser. In media
+  // modes the stream text is only a caption — the preview is primary — so
+  // the bar is stricter: short-ish, sentence-like, no URL/UUID plumbing.
+  function isPlausibleProse(text, opts) {
+    if (typeof text !== "string" || !text.trim()) return false;
+    if (isProtocolJunk(text)) return false;
+    if (/^https?:/i.test(text.trim())) return false;
+    const letters = (text.match(/[a-z]/gi) || []).length;
+    const mediaMode = !!(opts && opts.mediaMode);
+    if (letters <= text.length * (mediaMode ? 0.55 : 0.4)) return false;
+    if (!/[a-z]{3,} [a-z]{3,}/i.test(text)) return false;
+    if (mediaMode) {
+      if (text.length > 1200) return false;
+      if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(text)) return false;
+      if ((text.match(/https?:\/\//g) || []).length > 1) return false;
+      if ((text.match(/[\[\]{}"]/g) || []).length / text.length > 0.04) return false;
+    }
+    return true;
+  }
+
   // ---------- Best text: formatting beats flattening ----------
   // How much markdown structure a text carries. A flattened DOM read
   // (innerText) scores ~0; a stream/DOM markdown answer scores per
@@ -503,6 +557,10 @@ function airtProviderForHost(host) {
   function betterText(a, b) {
     a = a || "";
     b = b || "";
+    // Protocol junk is not a read of the answer at all: it never beats
+    // DOM text, a caption, or even empty.
+    if (isProtocolJunk(a)) a = "";
+    if (isProtocolJunk(b)) b = "";
     if (!a) return b;
     if (!b || a === b) return a;
     const sa = formatScore(a);
@@ -845,7 +903,7 @@ function airtProviderForHost(host) {
     let appended = "";
     let cites = [];
     const consider = (text) => {
-      if (typeof text === "string" && text.length > best.length) best = text;
+      if (typeof text === "string" && text.length > best.length && !isProtocolJunk(text)) best = text;
     };
     return sseParser(
       (ev) => {
@@ -891,7 +949,7 @@ function airtProviderForHost(host) {
           return;
         }
         if (!j || typeof j !== "object") return;
-        if (j.delta && typeof j.delta.text === "string") text += j.delta.text;
+        if (j.delta && typeof j.delta.text === "string" && !isProtocolJunk(j.delta.text)) text += j.delta.text;
         else if (
           j.type === "content_block_start" &&
           j.content_block &&
@@ -917,29 +975,58 @@ function airtProviderForHost(host) {
   // string values that look like prose and keep the longest, which on these
   // sites is usually the cumulative answer. Raw chunks still go through
   // mediaUrls() in the caller, and the DOM reply wins whenever it's longer.
-  function genericParser(provider) {
+  function genericParser(provider, opts) {
+    const mediaMode = !!(opts && opts.mediaMode);
     let best = "";
     let cites = [];
     let tail = "";
+    const considerValue = (v, depth) => {
+      if (depth > 4) return;
+      if (Array.isArray(v)) {
+        for (const item of v) considerValue(item, depth + 1);
+        return;
+      }
+      if (v && typeof v === "object") {
+        for (const item of Object.values(v)) considerValue(item, depth + 1);
+        return;
+      }
+      if (typeof v !== "string") return;
+      const trimmed = v.trim();
+      // Double-encoded payload: the string is itself JSON (Gemini's inner
+      // batchexecute array). Unwrap and judge the fields inside — the real
+      // answer/caption is one of them; the blob itself never is.
+      if (/^[\[{]/.test(trimmed) || isProtocolJunk(v)) {
+        try {
+          considerValue(JSON.parse(trimmed), depth + 1);
+          return;
+        } catch (e) {
+          // Fragment of an inner payload: salvage only complete quoted
+          // prose fields inside it, never the fragment as a whole.
+          if (isProtocolJunk(v)) {
+            for (const m of v.matchAll(/"((?:[^"\\]|\\.){40,})"/g)) {
+              try {
+                considerValue(JSON.parse(m[0]), depth + 1);
+              } catch (e2) {}
+            }
+            return;
+          }
+        }
+      }
+      if (v.length > best.length && isPlausibleProse(v, { mediaMode })) best = v;
+    };
     const consider = (chunk) => {
-      const strings = chunk.match(/"((?:[^"\\]|\\.){40,})"/g) || [];
-      for (const s of strings) {
+      const strings = chunk.match(/"((?:[^"\\]|\\.){20,})"/g) || [];
+      for (const str of strings) {
         let v;
         try {
-          v = JSON.parse(s);
+          v = JSON.parse(str);
         } catch (e) {
           continue;
         }
-        if (
-          typeof v === "string" &&
-          v.length > best.length &&
-          /[a-z]{3,} [a-z]{3,}/i.test(v) &&
-          !/^https?:/i.test(v) &&
-          // Reject payload plumbing: mostly punctuation/escapes, no prose.
-          (v.match(/[a-z]/gi) || []).length > v.length * 0.4
-        ) {
-          best = v;
-        }
+        // Short strings only matter as media captions; chat answers that
+        // short are read from the DOM just as well.
+        if (typeof v === "string" && v.length < 40 && !mediaMode) continue;
+        considerValue(v, 0);
       }
     };
     const scanCitations = (chunk, final) => {
@@ -971,10 +1058,10 @@ function airtProviderForHost(host) {
     };
   }
 
-  function makeParser(provider) {
+  function makeParser(provider, opts) {
     if (provider === "chatgpt") return chatgptParser();
     if (provider === "claude") return claudeParser();
-    return genericParser(provider);
+    return genericParser(provider, opts);
   }
 
   // Media URLs inside a raw stream chunk: file-extension URLs anywhere, plus
@@ -996,6 +1083,9 @@ function airtProviderForHost(host) {
     for (let url of found) {
       url = url.replace(/[)\]}>,;.]+$/, "");
       if (/(favicon|icon|logo|avatar|sprite|emoji)/i.test(url)) continue;
+      // Gemini image-template/creator artwork (gstatic bard-robins) rides
+      // along in the payload; it is not the generated image.
+      if (/gstatic\.com|bard-robins|media_gen_templates|img_effect/i.test(url)) continue;
       if (!seen.has(url)) {
         seen.add(url);
         out.push(url);
@@ -1036,6 +1126,8 @@ function airtProviderForHost(host) {
     completionDecision,
     betterText,
     formatScore,
+    isProtocolJunk,
+    isPlausibleProse,
     htmlToMarkdown,
     mergeCitations,
     citationsFromNode,
@@ -1115,6 +1207,10 @@ function airtProviderForHost(host) {
   }
   function considerStreamText(run, text) {
     const st = run.stream;
+    // Protocol junk (Gemini batchexecute blobs in image mode) is never
+    // progress, not even transiently.
+    const api = streamApi();
+    if (api && api.isProtocolJunk && api.isProtocolJunk(text)) return;
     if (!text || text === st.text || betterText(st.text, text) !== text) return;
     // The stream can echo the prompt back (user turn, generic payloads);
     // that is never the answer.
@@ -1142,11 +1238,11 @@ function airtProviderForHost(host) {
         st.sawStart = true;
         st.ended = false;
         st.active += 1;
-        if (!st.parsers.has(id)) st.parsers.set(id, api.makeParser(providerId));
+        if (!st.parsers.has(id)) st.parsers.set(id, api.makeParser(providerId, { mediaMode: run.mode === "image" || run.mode === "video" || run.mode === "gif" }));
       } else if (d.kind === "chunk" && typeof d.text === "string") {
         let parser = st.parsers.get(id);
         if (!parser) {
-          parser = api.makeParser(providerId);
+          parser = api.makeParser(providerId, { mediaMode: run.mode === "image" || run.mode === "video" || run.mode === "gif" });
           st.parsers.set(id, parser);
           st.sawStart = true;
         }
@@ -2284,6 +2380,7 @@ function airtProviderForHost(host) {
     activeRun = {
       jobId,
       prompt,
+      mode: mode || "chat",
       stopped: false,
       terminal: false,
       warnFn: warn,
@@ -2557,6 +2654,8 @@ function airtProviderForHost(host) {
   // the latest reply matching the prompt — it never types or sends it.
   // With no prompt (a history chat), the latest assistant reply is taken.
   async function recoverRun({ jobId, prompt, mode, partialText, partialCitations, fetch: isFetch }) {
+    const _api = streamApi();
+    if (_api && _api.isProtocolJunk && _api.isProtocolJunk(partialText)) partialText = "";
     if (busy) return; // original run survived (SPA navigation); it owns the job
     busy = true;
     const warnings = [];
@@ -2577,7 +2676,7 @@ function airtProviderForHost(host) {
       return false;
     };
     activeRun = {
-      jobId, prompt, stopped: false, terminal: false, warnFn: warn,
+      jobId, prompt, mode: mode || "chat", stopped: false, terminal: false, warnFn: warn,
       freshFn: () => matched() && replyParts().length > 0,
       stopPromise: new Promise((r) => (stopResolve = r)), stopResolve,
       stream: { parsers: new Map(), text: partialText || "", citations: Array.isArray(partialCitations) ? partialCitations : [], media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },

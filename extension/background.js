@@ -458,6 +458,10 @@ function cleanTerminalCitations(msg) {
 // the queue waiter is released exactly once, and the job forgets the target.
 function deliverTerminal(msg) {
   if (!markTerminal(msg.jobId, msg.provider)) return false;
+  // Backstop: protocol junk never reaches the card as answer text; media
+  // and citations on the same message still land.
+  if (typeof msg.text === "string" && typeof RTStream !== "undefined" && RTStream.isProtocolJunk && RTStream.isProtocolJunk(msg.text))
+    msg = { ...msg, text: "" };
   const citations = cleanTerminalCitations(msg);
   if (citations.length || Array.isArray(msg.citations)) msg = { ...msg, citations };
   deliver(msg);
@@ -965,6 +969,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     deliverTerminal(msg);
     return;
   }
+  if (typeof msg.text === "string" && msg.text && typeof RTStream !== "undefined" && RTStream.isProtocolJunk && RTStream.isProtocolJunk(msg.text))
+    msg = { ...msg, text: "" };
   deliver(msg);
   if (msg.provider) {
     const job = jobs.get(msg.jobId);

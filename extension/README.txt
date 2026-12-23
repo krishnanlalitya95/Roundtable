@@ -1,4 +1,4 @@
-Roundtable Bridge 0.13.3 (desktop Dia, Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.13.4 (desktop Dia, Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -17,6 +17,12 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.13.4
+  Image mode   Gemini's raw protocol payload no longer leaks into the card
+               when asking for an image: template/creator artwork is not
+               treated as the generated image or a source, and only a
+               clean caption (or the preview alone) is shown.
 
 New in 0.13.3
   Formatting   Replies keep their formatting — headings, bold, numbered and

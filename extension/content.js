@@ -67,6 +67,10 @@
   }
   function considerStreamText(run, text) {
     const st = run.stream;
+    // Protocol junk (Gemini batchexecute blobs in image mode) is never
+    // progress, not even transiently.
+    const api = streamApi();
+    if (api && api.isProtocolJunk && api.isProtocolJunk(text)) return;
     if (!text || text === st.text || betterText(st.text, text) !== text) return;
     // The stream can echo the prompt back (user turn, generic payloads);
     // that is never the answer.
@@ -94,11 +98,11 @@
         st.sawStart = true;
         st.ended = false;
         st.active += 1;
-        if (!st.parsers.has(id)) st.parsers.set(id, api.makeParser(providerId));
+        if (!st.parsers.has(id)) st.parsers.set(id, api.makeParser(providerId, { mediaMode: run.mode === "image" || run.mode === "video" || run.mode === "gif" }));
       } else if (d.kind === "chunk" && typeof d.text === "string") {
         let parser = st.parsers.get(id);
         if (!parser) {
-          parser = api.makeParser(providerId);
+          parser = api.makeParser(providerId, { mediaMode: run.mode === "image" || run.mode === "video" || run.mode === "gif" });
           st.parsers.set(id, parser);
           st.sawStart = true;
         }
@@ -1236,6 +1240,7 @@
     activeRun = {
       jobId,
       prompt,
+      mode: mode || "chat",
       stopped: false,
       terminal: false,
       warnFn: warn,
@@ -1509,6 +1514,8 @@
   // the latest reply matching the prompt — it never types or sends it.
   // With no prompt (a history chat), the latest assistant reply is taken.
   async function recoverRun({ jobId, prompt, mode, partialText, partialCitations, fetch: isFetch }) {
+    const _api = streamApi();
+    if (_api && _api.isProtocolJunk && _api.isProtocolJunk(partialText)) partialText = "";
     if (busy) return; // original run survived (SPA navigation); it owns the job
     busy = true;
     const warnings = [];
@@ -1529,7 +1536,7 @@
       return false;
     };
     activeRun = {
-      jobId, prompt, stopped: false, terminal: false, warnFn: warn,
+      jobId, prompt, mode: mode || "chat", stopped: false, terminal: false, warnFn: warn,
       freshFn: () => matched() && replyParts().length > 0,
       stopPromise: new Promise((r) => (stopResolve = r)), stopResolve,
       stream: { parsers: new Map(), text: partialText || "", citations: Array.isArray(partialCitations) ? partialCitations : [], media: new Set(), active: 0, sawStart: false, ended: false, lastReportAt: 0, lastReported: "", reportTimer: null },

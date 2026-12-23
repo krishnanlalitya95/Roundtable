@@ -449,7 +449,29 @@ function isBusy(s) {
 // shown. The same absent-means-keep rule applies while busy, so a Fetch again
 // that comes back without media/citations keeps the ones already on the card
 // until a reply actually replaces them (an explicit [] still clears).
+
+// Protocol junk guard (mirror of Bridge stream.js): Gemini batchexecute
+// blobs — template markers, repeated nulls, quoted-comma array fragments,
+// UUID clusters — are never answer text, even from an older Bridge or a
+// relayed partial. Stripped at merge so they can't render, even transiently.
+function isProtocolJunk(text) {
+    if (typeof text !== "string" || !text) return false
+    if (/media_gen_templates|bard-robins|img_effect/i.test(text)) return true
+    const count = (re) => (text.match(re) || []).length
+    const nulls = count(/,null(?=[,\]])/g) + count(/\[null(?=[,\]])/g)
+    const quotedCommas = count(/"\s*,\s*"/g)
+    const nestBrackets = count(/\[\[|\]\]/g)
+    const uuids = count(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi)
+    if (nulls >= 3) return true
+    if (uuids >= 2 && (nulls >= 1 || nestBrackets >= 2 || quotedCommas >= 2)) return true
+    if (quotedCommas >= 4 && nestBrackets >= 2) return true
+    if (nestBrackets >= 4 && (nulls >= 1 || quotedCommas >= 2)) return true
+    if (/^\s*[\]}]/.test(text) && count(/[\[\]{}"]/g) / text.length > 0.06) return true
+    return false
+}
 function mergeResult(cur, patch) {
+    if (patch && isProtocolJunk(patch.text)) patch = { ...patch, text: undefined }
+    if (isProtocolJunk(cur.text)) cur = { ...cur, text: "" }
     if (!isTerminal(cur.status)) {
         const next = { ...cur, ...patch }
         ;["text", "media", "chatUrl", "citations"].forEach((k) => {
@@ -1889,10 +1911,10 @@ class Relay {
                     resetResultForFetch(m.id, m.provider)
                 }
                 delete sentRef.current[m.id + ":" + m.provider] // force the writing state back to the phone
-                if (!newerOrSame(extVersion, "0.13.3")) {
+                if (!newerOrSame(extVersion, "0.13.4")) {
                     updateResult(m.id, m.provider, {
                         status: "error",
-                        error: "Update Roundtable Bridge on this Mac to 0.13.3 to fetch again.",
+                        error: "Update Roundtable Bridge on this Mac to 0.13.4 to fetch again.",
                     })
                     return
                 }
@@ -2058,7 +2080,7 @@ class Relay {
             : NAME[id] + " is signed out. Click to open it and sign in."
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.13.3")
+    const hasNew = newerOrSame(extVersion, "0.13.4")
     const reachable = conn === "connected" || (isRemote && relayState === "open" && macOnline)
     const canSend = reachable && !preparing && filesPending === 0 && (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
@@ -2203,8 +2225,8 @@ class Relay {
         const relayHostOnline = !!relayHostId && onlineHosts.some((h) => h.id === relayHostId)
         const local = !!portRef.current && conn === "connected"
         const viaRelay = !local && !!relay && relay.joined && relayState === "open" && relayHostOnline
-        if (local && !newerOrSame(extVersion, "0.13.3")) {
-            note("Update Roundtable Bridge to 0.13.3 to fetch again.")
+        if (local && !newerOrSame(extVersion, "0.13.4")) {
+            note("Update Roundtable Bridge to 0.13.4 to fetch again.")
             return
         }
         if (!local && !viaRelay) {
@@ -4557,7 +4579,7 @@ class Relay {
                     ? " From your phone, checks run on " + effectiveHost.name + "."
                     : !canCheckConnectors &&
                       (conn === "connected"
-                          ? " Update Roundtable Bridge to 0.13.3 to check them from here."
+                          ? " Update Roundtable Bridge to 0.13.4 to check them from here."
                           : " Connect Roundtable Bridge, or wait for your Mac, to check them from here.")}
             </div>
             {PROVIDERS.map((p) => {
@@ -5061,7 +5083,7 @@ class Relay {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.13.3 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.13.4 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
@@ -5430,7 +5452,7 @@ class Relay {
                                 conn !== "connected"
                                     ? "Needs Roundtable Bridge on this computer"
                                     : !hasNew
-                                      ? "Update Roundtable Bridge to 0.13.3 to use this"
+                                      ? "Update Roundtable Bridge to 0.13.4 to use this"
                                       : "AI tabs stay together in one window that opens without taking focus"
                             }
                         />
@@ -5438,7 +5460,7 @@ class Relay {
                             {conn !== "connected"
                                 ? "Needs Roundtable Bridge on this computer. On your phone, this is set on each Mac."
                                 : !hasNew
-                                  ? "Update Roundtable Bridge to 0.13.3 to use this."
+                                  ? "Update Roundtable Bridge to 0.13.4 to use this."
                                   : "Claude, ChatGPT, Gemini and Muse tabs stay together in one separate window that opens without taking focus, so Roundtable stays in front while they answer."}
                         </div>
                     </div>
