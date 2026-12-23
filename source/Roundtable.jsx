@@ -3604,81 +3604,70 @@ return chips.slice(0, 2)
                         <span style={{ color: C.muted }}>{"· Not saved to the log: " + r.logError}</span>
                     )}
                     {run.projectId && r.logError && (
-                        <button className="airt-btn" style={smallBtn} onClick={() => updateResult(run.id, t, { logError: undefined })}>
-                            Try again
+                        <button className="rt-act" onClick={() => updateResult(run.id, t, { logError: undefined })} title="Try saving to the project log again" aria-label="Try saving to the project log again">
+                            <ActIcon name="refresh" />
                         </button>
                     )}
                     {isBusy(r.status) && (
                         <button
-                            className="airt-btn"
-                            style={{
-                                ...smallBtn,
-                                marginLeft: "auto",
-                                padding: "6px 12px",
-                                minHeight: 32,
-                                opacity: stopping[run.id + ":" + t] ? 0.55 : 1,
-                                cursor: stopping[run.id + ":" + t] ? "default" : "pointer",
-                            }}
+                            className="rt-act"
+                            style={{ marginLeft: "auto" }}
                             disabled={!!stopping[run.id + ":" + t]}
                             onClick={() => stopResult(run, t)}
+                            title={stopping[run.id + ":" + t] ? "Stopping " + NAME[t] + "…" : "Stop " + NAME[t]}
                             aria-label={"Stop " + NAME[t]}
                         >
-                            <span
-                                aria-hidden="true"
-                                style={{ width: 8, height: 8, borderRadius: 2, background: "currentColor", display: "inline-block" }}
-                            />
-                            {stopping[run.id + ":" + t] ? "Stopping…" : "Stop"}
+                            <ActIcon name="stop" />
                         </button>
                     )}
                 </div>
                 {isTerminal(r.status) && (!!text || (!!r.media && r.media.length > 0) || !!link || canFetch) && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "6px 14px 14px" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2, padding: "2px 12px 10px" }}>
                         {canFetch && (
                             <button
-                                className="airt-btn"
-                                style={smallBtn}
+                                className="rt-act"
                                 onClick={() => fetchAgain(run, t)}
-                                title={"Re-read this answer from the chat on " + NAME[t] + ", without sending the question again"}
+                                title={"Fetch again — re-read this answer from the chat on " + NAME[t] + ", without sending the question again"}
                                 aria-label={"Fetch " + NAME[t] + "’s answer again"}
                             >
-                                Fetch again
+                                <ActIcon name="fetch" />
                             </button>
                         )}
                         {link && (
                             <a
-                                className="airt-btn"
-                                style={{ ...smallBtn, textDecoration: "none" }}
+                                className="rt-act"
                                 href={link}
                                 target="_blank"
                                 rel="noopener noreferrer"
+                                title={"Open chat on " + NAME[t]}
+                                aria-label={"Open chat on " + NAME[t]}
                             >
-                                <AiLogo id={t} size={13} />
-                                {"Open chat ↗"}
+                                <ActIcon name="external" />
                             </a>
                         )}
                         {text && (r.status === "done" || r.status === "stopped") && (
                             <button
-                                className="airt-btn"
-                                style={smallBtn}
+                                className="rt-act"
                                 onClick={() => copyText(run.id + ":" + t, text)}
-                                aria-live="off"
+                                title={copiedKey === run.id + ":" + t ? "Copied" : "Copy answer"}
+                                aria-label={copiedKey === run.id + ":" + t ? "Copied" : "Copy answer"}
                             >
-                                {copiedKey === run.id + ":" + t ? "Copied" : "Copy"}
+                                <ActIcon name={copiedKey === run.id + ":" + t ? "check" : "copy"} />
                             </button>
                         )}
                         {(r.status === "done" || r.status === "stopped" || r.status === "error") && (
-                            <button className="airt-btn" style={smallBtn} onClick={() => regenerate(run, t)} title={"Ask " + NAME[t] + " again; this answer is kept as a version"}>Regenerate</button>
+                            <button className="rt-act" onClick={() => regenerate(run, t)} title={"Regenerate — ask " + NAME[t] + " again; this answer is kept as a version"} aria-label={"Regenerate with " + NAME[t]}><ActIcon name="refresh" /></button>
                         )}
                         {versions.length > 0 && (
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 2, fontSize: 12, color: C.faint }}>
-                                <button className="airt-btn" style={{ ...smallBtn, padding: "4px 8px" }} aria-label="Previous version" onClick={() => setVersionFor((m) => ({ ...m, [run.id + ":" + t]: Math.max(0, (typeof vIdx === "number" ? vIdx : versions.length) - 1) }))}>‹</button>
+                                <button className="rt-act" title="Previous version" aria-label="Previous version" onClick={() => setVersionFor((m) => ({ ...m, [run.id + ":" + t]: Math.max(0, (typeof vIdx === "number" ? vIdx : versions.length) - 1) }))}><ActIcon name="chevL" /></button>
                                 {(typeof vIdx === "number" ? vIdx + 1 : versions.length + 1) + "/" + (versions.length + 1)}
-                                <button className="airt-btn" style={{ ...smallBtn, padding: "4px 8px" }} aria-label="Next version" onClick={() => setVersionFor((m) => { const cur = typeof vIdx === "number" ? vIdx : versions.length; const n = { ...m }; if (cur + 1 >= versions.length) delete n[run.id + ":" + t]; else n[run.id + ":" + t] = cur + 1; return n })}>›</button>
+                                <button className="rt-act" title="Next version" aria-label="Next version" onClick={() => setVersionFor((m) => { const cur = typeof vIdx === "number" ? vIdx : versions.length; const n = { ...m }; if (cur + 1 >= versions.length) delete n[run.id + ":" + t]; else n[run.id + ":" + t] = cur + 1; return n })}><ActIcon name="chevR" /></button>
                             </span>
                         )}
                         {!!text && r.status === "done" && (
-                            <button className="airt-btn" style={{ ...smallBtn, marginLeft: "auto", background: moreFor[run.id] ? C.accentBg : undefined }} aria-expanded={!!moreFor[run.id]} onClick={() => setMoreFor((m) => ({ ...m, [run.id]: !m[run.id] }))} title="Review, compare and follow-up options">
-                                {moreFor[run.id] ? "Less" : "Analyse"}
+                            <button className={"rt-act" + (moreFor[run.id] ? " on" : "")} style={{ marginLeft: "auto" }} aria-expanded={!!moreFor[run.id]} aria-label={moreFor[run.id] ? "Hide analyse options" : "Analyse — review, compare and follow-up options"} onClick={() => setMoreFor((m) => ({ ...m, [run.id]: !m[run.id] }))} title={moreFor[run.id] ? "Less" : "Analyse"}>
+                                <ActIcon name="sparkle" />
                             </button>
                         )}
                     </div>
@@ -3687,7 +3676,7 @@ return chips.slice(0, 2)
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "0 14px 14px" }}>
                         <span style={{ fontSize: 12, color: C.faint, marginRight: 2 }}>Review with</span>
                         {(reachable ? PROVIDERS.filter((p) => p.id !== t && !offline(p.id)) : []).map((p) => (
-                            <button key={p.id} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => { setMoreFor((m) => ({ ...m, [run.id]: false })); relay(run, t, p.id) }} title={"Ask " + p.name + " to review this answer"} aria-label={"Ask " + p.name + " to review this answer"}>
+                            <button key={p.id} className="rt-act" onClick={() => { setMoreFor((m) => ({ ...m, [run.id]: false })); relay(run, t, p.id) }} title={"Ask " + p.name + " to review this answer"} aria-label={"Ask " + p.name + " to review this answer"}>
                                 <AiLogo id={p.id} size={15} />
                             </button>
                         ))}
@@ -3824,21 +3813,20 @@ return chips.slice(0, 2)
                                     )
                                 })}
                             {many && !narrow && (
-                                <button className="airt-btn" style={{ ...smallBtn, marginLeft: "auto", flexShrink: 0, background: compareFor[run.id] ? C.accentBg : undefined }} aria-pressed={!!compareFor[run.id]} onClick={() => setCompareFor((m) => ({ ...m, [run.id]: !m[run.id] }))} title="Answers side by side">
-                                    Compare
+                                <button className={"rt-act" + (compareFor[run.id] ? " on" : "")} style={{ marginLeft: "auto" }} aria-pressed={!!compareFor[run.id]} aria-label="Compare answers side by side" onClick={() => setCompareFor((m) => ({ ...m, [run.id]: !m[run.id] }))} title="Compare — answers side by side">
+                                    <ActIcon name="columns" />
                                 </button>
                             )}
                             {canAsk && (
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: many && !narrow ? 4 : "auto", flexShrink: 0 }}>
-                                    <span style={{ fontSize: 12, color: C.faint, marginRight: 4 }}>{many ? "Add" : "Also ask"}</span>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 2, marginLeft: many && !narrow ? 2 : "auto", flexShrink: 0 }} title="Also ask">
+                                    <span aria-hidden="true" style={{ display: "grid", placeItems: "center", width: 18, color: C.accentSoft }}><ActIcon name="plus" /></span>
                                     {others.map((p) => (
                                         <button
                                             key={p.id}
-                                            className="airt-btn airt-icon"
+                                            className="rt-act"
                                             onClick={() => askAnother(run, p.id)}
-                                            title={"Ask " + p.name + " the same thing. Its answer opens as a new tab."}
+                                            title={"Also ask " + p.name + " — its answer opens as a new tab"}
                                             aria-label={"Ask " + p.name + " the same thing"}
-                                            style={{ ...smallBtn, padding: 0, width: 40, height: 40, minHeight: 40, borderRadius: 999 }}
                                         >
                                             <AiLogo id={p.id} size={15} />
                                         </button>
@@ -3847,25 +3835,14 @@ return chips.slice(0, 2)
                             )}
                             {busyTargets.length > 1 && (
                                 <button
-                                    className="airt-btn"
-                                    style={{
-                                        ...smallBtn,
-                                        marginLeft: canAsk ? 4 : "auto",
-                                        padding: "6px 12px",
-                                        minHeight: 32,
-                                        flexShrink: 0,
-                                        opacity: allStopping ? 0.55 : 1,
-                                        cursor: allStopping ? "default" : "pointer",
-                                    }}
+                                    className="rt-act"
+                                    style={{ marginLeft: canAsk ? 2 : "auto" }}
                                     disabled={allStopping}
                                     onClick={() => busyTargets.forEach((t) => stopResult(run, t))}
+                                    title={allStopping ? "Stopping all…" : "Stop all"}
                                     aria-label="Stop all answering AIs"
                                 >
-                                    <span
-                                        aria-hidden="true"
-                                        style={{ width: 8, height: 8, borderRadius: 2, background: "currentColor", display: "inline-block" }}
-                                    />
-                                    {allStopping ? "Stopping…" : "Stop all"}
+                                    <ActIcon name="stop" />
                                 </button>
                             )}
                         </div>
@@ -3894,7 +3871,7 @@ return chips.slice(0, 2)
                                     <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                                         <span style={{ fontSize: 12, color: C.faint, marginRight: 2 }}>Agree / differ via</span>
                                         {doneTargets.filter((t) => !offline(t)).map((t) => (
-                                            <button key={t} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => { setMoreFor((m) => ({ ...m, [run.id]: false })); synthesise(run, t) }} title={"Ask " + NAME[t] + " where these answers agree and differ"} aria-label={"Synthesis by " + NAME[t]}><AiLogo id={t} size={15} /></button>
+                                            <button key={t} className="rt-act" onClick={() => { setMoreFor((m) => ({ ...m, [run.id]: false })); synthesise(run, t) }} title={"Ask " + NAME[t] + " where these answers agree and differ"} aria-label={"Synthesis by " + NAME[t]}><AiLogo id={t} size={15} /></button>
                                         ))}
                                     </span>
                                 )}
@@ -3902,7 +3879,7 @@ return chips.slice(0, 2)
                                     <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                                         <span style={{ fontSize: 12, color: C.faint, marginRight: 2 }}>Also ask</span>
                                         {others.map((p) => (
-                                            <button key={p.id} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => { setMoreFor((m) => ({ ...m, [run.id]: false })); askAnother(run, p.id) }} title={"Ask " + p.name + " the same thing"} aria-label={"Ask " + p.name + " the same thing"}><AiLogo id={p.id} size={15} /></button>
+                                            <button key={p.id} className="rt-act" onClick={() => { setMoreFor((m) => ({ ...m, [run.id]: false })); askAnother(run, p.id) }} title={"Ask " + p.name + " the same thing"} aria-label={"Ask " + p.name + " the same thing"}><AiLogo id={p.id} size={15} /></button>
                                         ))}
                                     </span>
                                 )}
@@ -3916,10 +3893,10 @@ return chips.slice(0, 2)
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "0 14px 14px" }}>
                             <span style={{ fontSize: 12, color: C.muted }}>Ask about selection</span>
                             {PROVIDERS.filter((x) => x.id !== selection.provider && !offline(x.id)).map((x) => (
-                                <button key={x.id} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => askAboutSelection(x.id)} title={"Ask " + x.name + " about the selected text"} aria-label={"Ask " + x.name + " about selected text"}><AiLogo id={x.id} size={15} /></button>
+                                <button key={x.id} className="rt-act" onClick={() => askAboutSelection(x.id)} title={"Ask " + x.name + " about the selected text"} aria-label={"Ask " + x.name + " about selected text"}><AiLogo id={x.id} size={15} /></button>
                             ))}
-                            <button className="airt-btn" style={smallBtn} onClick={() => { setPrompt("\u201c" + selection.text.slice(0, 300) + "\u201d\n\n"); setSelection(null); if (composerRef.current) composerRef.current.focus() }}>Quote in follow-up</button>
-                            <button className="airt-btn" style={smallBtn} onClick={() => setSelection(null)}>Dismiss</button>
+                            <button className="rt-act" title="Quote in follow-up" aria-label="Quote selection in follow-up" onClick={() => { setPrompt("\u201c" + selection.text.slice(0, 300) + "\u201d\n\n"); setSelection(null); if (composerRef.current) composerRef.current.focus() }}><ActIcon name="quote" /></button>
+                            <button className="rt-act" title="Dismiss" aria-label="Dismiss selection options" onClick={() => setSelection(null)}><ActIcon name="x" /></button>
                         </div>
                     )}
                 </div>
@@ -5080,7 +5057,11 @@ return chips.slice(0, 2)
                     ".airt-select{appearance:none;-webkit-appearance:none;background-color:var(--rt-chip);color:var(--rt-text);border:1px solid transparent;border-radius:999px;padding:4px 22px 4px 10px;font:inherit;font-size:12px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,var(--rt-muted) 50%),linear-gradient(135deg,var(--rt-muted) 50%,transparent 50%);background-position:calc(100% - 11px) 50%,calc(100% - 7px) 50%;background-size:4px 4px;background-repeat:no-repeat}.airt-select option{background:var(--rt-surface);color:var(--rt-text)}" +
                     ".airt-select:disabled{opacity:.4;cursor:default}" +
                     ".airt-input:focus{outline:2px solid var(--rt-accent-soft);outline-offset:1px;border-color:transparent !important}textarea.airt-input:focus{outline:none}" +
-                    ".airt-btn:hover{background:var(--rt-chip2) !important;color:var(--rt-text) !important}"}
+                    ".airt-btn:hover{background:var(--rt-chip2) !important;color:var(--rt-text) !important}" +
+                    ".rt-act{width:30px;height:30px;min-height:30px;flex-shrink:0;display:grid;place-items:center;padding:0;border:0;border-radius:999px;background:transparent;color:var(--rt-accent-soft);cursor:pointer;text-decoration:none;transition:background .15s ease,color .15s ease,transform .1s ease}" +
+                    ".rt-act:hover{background:var(--rt-accent-bg);color:var(--rt-accent-ink)}.rt-act:active{transform:scale(.94)}" +
+                    ".rt-act:focus-visible{outline:none;background:var(--rt-accent-bg);color:var(--rt-accent-ink)}" +
+                    ".rt-act.on{background:var(--rt-accent-bg);color:var(--rt-accent-ink)}.rt-act:disabled{opacity:.45;cursor:default}"}
             </style>
             <div className="rt-sr" role="status" aria-live="polite">
                 {announce}
@@ -5401,7 +5382,7 @@ return chips.slice(0, 2)
                                 })
                                 return (
                                     <div style={{ padding: "0 4px" }}>
-                                        <button className="airt-btn" style={{ ...smallBtn, borderRadius: 999 }} aria-expanded={contextOpen} onClick={() => setContextOpen((v) => !v)} title="What context each AI will receive">
+                                        <button className="airt-btn" style={{ ...smallBtn, borderRadius: 999, padding: "5px 10px", minHeight: 26, fontSize: 11.5, color: C.accentInk, background: C.accentBg }} aria-expanded={contextOpen} onClick={() => setContextOpen((v) => !v)} title="What context each AI will receive">
                                             {"Context: " + (media ? "brief only" : project ? project.name : chat ? "this chat" : "fresh") + " · " + activeTargets.map((t) => NAME[t]).join(", ")}
                                         </button>
                                         {contextOpen && <div style={{ fontSize: 12, color: C.muted, padding: "6px 4px 0", lineHeight: 1.6 }}>{detail.join("  ·  ")}</div>}
@@ -7209,6 +7190,35 @@ const VIEWER_CSS =
     ".rt-file{display:inline-flex;align-items:center;gap:6px;max-width:260px;min-height:36px;box-sizing:border-box;border:0;border-radius:999px;background:var(--rt-chip);color:var(--rt-text);font:inherit;font-size:12px;padding:8px 12px;cursor:pointer}" +
     ".rt-file:hover{background:var(--rt-chip2)}.rt-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
 
+// Small accent glyphs for the answer action row: icon-only, tooltip + aria-label
+// carry the words. currentColor, so the Iris accent comes from .rt-act.
+const ACT_PATHS = {
+    external: <><path d="M14 4h6v6" /><path d="M20 4L11 13" /><path d="M19 13.5V19a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 4 19V7A1.5 1.5 0 0 1 5.5 5.5H11" /></>,
+    copy: <><rect x="9" y="9" width="11" height="11" rx="2.5" /><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5" /></>,
+    check: <path d="M4.5 12.5l5 5L19.5 6.5" />,
+    refresh: <><path d="M20 12a8 8 0 1 1-2.34-5.66" /><path d="M20 3.5V8h-4.5" /></>,
+    fetch: <><path d="M12 4v10" /><path d="M6.5 10L12 15.5 17.5 10" /><path d="M4.5 19.5h15" /></>,
+    sparkle: <><path d="M12 3.5l1.9 5.6 5.6 1.9-5.6 1.9L12 18.5l-1.9-5.6L4.5 11l5.6-1.9z" /><path d="M18.8 15.8l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" /></>,
+    columns: <><rect x="3.5" y="5" width="7" height="14" rx="2" /><rect x="13.5" y="5" width="7" height="14" rx="2" /></>,
+    plus: <path d="M12 5v14M5 12h14" />,
+    quote: <><path d="M5 17c0-4 2-7.5 6-9l.7 1.6C9.4 10.8 8.2 12.3 8 14h3v6H5z" /><path d="M14 17c0-4 2-7.5 6-9l.7 1.6c-2.3 1.2-3.5 2.7-3.7 4.4h3v6h-6z" /></>,
+    x: <path d="M6 6l12 12M18 6L6 18" />,
+    chevL: <path d="M14.5 5.5L8 12l6.5 6.5" />,
+    chevR: <path d="M9.5 5.5L16 12l-6.5 6.5" />,
+}
+function ActIcon(props) {
+    if (props.name === "stop")
+        return (
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ flexShrink: 0 }}>
+                <rect x="5" y="5" width="14" height="14" rx="3" />
+            </svg>
+        )
+    return (
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+            {ACT_PATHS[props.name]}
+        </svg>
+    )
+}
 function FileIcon() {
     return (
         <svg
