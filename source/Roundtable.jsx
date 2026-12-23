@@ -1898,7 +1898,7 @@ class Relay {
             : NAME[id] + " is signed out. Click to open it and sign in."
     const activeTargets = PROVIDERS.map((p) => p.id).filter((id) => selected[id] && !!allowedModels(mode, id) && !offline(id))
     const running = runs.some((r) => r.targets.some((t) => isBusy(r.results[t].status)))
-    const hasNew = newerOrSame(extVersion, "0.13.1")
+    const hasNew = newerOrSame(extVersion, "0.13.2")
     const reachable = conn === "connected" || (isRemote && relayState === "open" && macOnline)
     const canSend = reachable && !preparing && filesPending === 0 && (!!prompt.trim() || files.length > 0) && activeTargets.length > 0
     // Stops waiting for an answer when its AI tab has gone quiet. Bridge 0.7.0 and later
@@ -4274,7 +4274,7 @@ class Relay {
                     ? " From your phone, checks run on " + effectiveHost.name + "."
                     : !canCheckConnectors &&
                       (conn === "connected"
-                          ? " Update Roundtable Bridge to 0.13.1 to check them from here."
+                          ? " Update Roundtable Bridge to 0.13.2 to check them from here."
                           : " Connect Roundtable Bridge, or wait for your Mac, to check them from here.")}
             </div>
             {PROVIDERS.map((p) => {
@@ -4764,7 +4764,7 @@ class Relay {
                                         <span style={{ fontSize: 12, color: C.amber }}>
                                             {"This browser is running Roundtable Bridge " +
                                                 extVersion +
-                                                ". Install 0.13.1 and press reload on its card in chrome://extensions."}
+                                                ". Install 0.13.2 and press reload on its card in chrome://extensions."}
                                         </span>
                                     )}
                                 </div>
@@ -5133,7 +5133,7 @@ class Relay {
                                 conn !== "connected"
                                     ? "Needs Roundtable Bridge on this computer"
                                     : !hasNew
-                                      ? "Update Roundtable Bridge to 0.13.1 to use this"
+                                      ? "Update Roundtable Bridge to 0.13.2 to use this"
                                       : "AI tabs stay together in one window that opens without taking focus"
                             }
                         />
@@ -5141,7 +5141,7 @@ class Relay {
                             {conn !== "connected"
                                 ? "Needs Roundtable Bridge on this computer. On your phone, this is set on each Mac."
                                 : !hasNew
-                                  ? "Update Roundtable Bridge to 0.13.1 to use this."
+                                  ? "Update Roundtable Bridge to 0.13.2 to use this."
                                   : "Claude, ChatGPT, Gemini and Muse tabs stay together in one separate window that opens without taking focus, so Roundtable stays in front while they answer."}
                         </div>
                     </div>

@@ -1,4 +1,4 @@
-Roundtable Bridge 0.13.1 (desktop Dia, Chrome, Edge, Brave or Arc)
+Roundtable Bridge 0.13.2 (desktop Dia, Chrome, Edge, Brave or Arc)
 
 Install
 1. Unzip this folder somewhere you'll keep it.
@@ -17,6 +17,13 @@ Toolbar icon
 
 Click the icon to see the connection, each AI site (Signed in, Signed out, Not open),
 the extension ID, and which Roundtable addresses are allowed.
+
+New in 0.13.2
+  Finishing    A complete answer that stops changing now finishes even if
+               the AI tab still shows stale busy markup in the background
+               (Gemini answers could sit at "Writing..." forever). Live
+               streaming is never cut: any change restarts the wait, and
+               a still-busy finish carries a warning to check the chat.
 
 New in 0.13.1
   Recovery     If an AI tab reloads or navigates while answering (Gemini does

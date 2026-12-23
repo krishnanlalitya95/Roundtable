@@ -243,7 +243,32 @@
     return out;
   }
 
-  const api = { makeParser, mediaUrls, isStreamUrl };
+  // Pure completion decision for one polling tick. The caller tracks how
+  // long the best text/media signature has been unchanged (stableMs; any
+  // change resets it, so a genuinely streaming long answer never trips
+  // this). Generating signals are positive evidence only, and even a
+  // positive signal cannot hold a stable, complete-looking answer hostage
+  // forever: hidden tabs keep stale stop buttons/spinners in the DOM, and
+  // a hung stream never ends. Those finish as "stable-cap" with a warning.
+  function completionDecision(o) {
+    o = o || {};
+    const stableMs = Math.max(0, o.stableMs || 0);
+    if (!o.hasContent) return { finish: false, reason: "empty" };
+    if (o.finishedSign && stableMs >= 1000 && !o.streamActive)
+      return { finish: true, reason: "finished" };
+    if (o.streamEnded && stableMs >= 2000)
+      return { finish: true, reason: "stream" };
+    if (!o.generating && !o.streamActive) {
+      const need = o.wantsMedia && o.hasMedia ? 4000 : o.sawGenerating ? 3000 : 8000;
+      if (stableMs >= need) return { finish: true, reason: "stable" };
+      return { finish: false, reason: "settling" };
+    }
+    const cap = o.strongGenerating || o.streamActive ? 30000 : 15000;
+    if (stableMs >= cap) return { finish: true, reason: "stable-cap", warning: true };
+    return { finish: false, reason: "generating" };
+  }
+
+  const api = { makeParser, mediaUrls, isStreamUrl, completionDecision };
   root.RTStream = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

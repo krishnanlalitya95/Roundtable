@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Roundtable Bridge",
   "short_name": "Roundtable",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "description": "Connects your private Roundtable page to your signed-in Claude, ChatGPT, Gemini and Muse tabs: send text and files, pick a mode, carry on project chats and see each site's connectors.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyn73a4ukGdmz4eVZMRDDqDHuPUV4zmtnMklS4XMjSaSVMtJpHKYJytRs917+t9KsFmjq1PeiUTjel1hi7fyveH5KoUZi07nFbCmmO1gvgfDOx9XCASwtlQTn2IEsgRS3pf9nnchh4wcN3TWPImhXcHumJlMpEUXKCjyp1Z7JgwFyVB5EqOQpn0nVE95oEUiWpYybWAslNzueGfoKsoZzx447p3kzgqmQdq6ICyKi6XnF28ByXQsqCCl7/7jYFFGo6fDqbhYLKqROpW54TV+kGhR+AGNzxGOQgBZx4K4QAYvUNWHo6j/uVr2hNH1LrrQQnjCYr5cOYiPum+0kjpfiXQIDAQAB",
   "icons": {

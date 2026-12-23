@@ -507,7 +507,32 @@ function airtProviderForHost(host) {
     return out;
   }
 
-  const api = { makeParser, mediaUrls, isStreamUrl };
+  // Pure completion decision for one polling tick. The caller tracks how
+  // long the best text/media signature has been unchanged (stableMs; any
+  // change resets it, so a genuinely streaming long answer never trips
+  // this). Generating signals are positive evidence only, and even a
+  // positive signal cannot hold a stable, complete-looking answer hostage
+  // forever: hidden tabs keep stale stop buttons/spinners in the DOM, and
+  // a hung stream never ends. Those finish as "stable-cap" with a warning.
+  function completionDecision(o) {
+    o = o || {};
+    const stableMs = Math.max(0, o.stableMs || 0);
+    if (!o.hasContent) return { finish: false, reason: "empty" };
+    if (o.finishedSign && stableMs >= 1000 && !o.streamActive)
+      return { finish: true, reason: "finished" };
+    if (o.streamEnded && stableMs >= 2000)
+      return { finish: true, reason: "stream" };
+    if (!o.generating && !o.streamActive) {
+      const need = o.wantsMedia && o.hasMedia ? 4000 : o.sawGenerating ? 3000 : 8000;
+      if (stableMs >= need) return { finish: true, reason: "stable" };
+      return { finish: false, reason: "settling" };
+    }
+    const cap = o.strongGenerating || o.streamActive ? 30000 : 15000;
+    if (stableMs >= cap) return { finish: true, reason: "stable-cap", warning: true };
+    return { finish: false, reason: "generating" };
+  }
+
+  const api = { makeParser, mediaUrls, isStreamUrl, completionDecision };
   root.RTStream = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
@@ -840,8 +865,12 @@ function airtProviderForHost(host) {
     return n || (P.textFallback && textAfterPrompt() ? 1 : 0);
   }
 
-  function isGenerating() {
-    if (mediaPending()) return true;
+  // Positive generating evidence only. Media-pending placeholders count
+  // only when media was actually asked for: in a chat answer, broad
+  // selectors like [class*='generating'] match stale turn markup forever
+  // and used to pin finished answers at "Writing..." indefinitely.
+  function generatingSignal(expectMedia) {
+    if (expectMedia && mediaPending()) return { active: true, strong: false, media: true };
     if (P.streaming) {
       // Only the last turn counts: an old incomplete turn left in the page
       // must not make every later reply look like it's still streaming.
@@ -850,15 +879,19 @@ function airtProviderForHost(host) {
       const hits = Array.from(document.querySelectorAll(P.streaming));
       const last = lastResponseEl();
       const relevant = hits.filter((el) => !lastUser || (lastUser.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) || (last && (el.contains(last) || last.contains(el))));
-      if (relevant.length) return true;
+      if (relevant.length) return { active: true, strong: true };
     }
     if (P.busyText) {
       // Look only at the end of the message list, where the "is responding" line sits.
       const scope = first(P.busyScope || ["main"]);
-      const tail = scope ? (scope.innerText || "").slice(-400).toLowerCase() : "";
-      if (tail.includes(P.busyText.toLowerCase())) return true;
+      const tail = scope ? (scope.innerText || scope.textContent || "").slice(-400).toLowerCase() : "";
+      if (tail.includes(P.busyText.toLowerCase())) return { active: true, strong: false };
     }
-    return !!first(P.stop);
+    if (first(P.stop)) return { active: true, strong: true };
+    return { active: false, strong: false };
+  }
+  function isGenerating(expectMedia) {
+    return generatingSignal(expectMedia).active;
   }
 
   // Signed out: a Log in button or page, not just a missing chat box, because
@@ -935,7 +968,7 @@ function airtProviderForHost(host) {
       } catch (e) {}
     }
     const lines = (box.innerText || box.textContent || "").split("\n").map((t) => t.trim()).filter(Boolean);
-    return lines.some((t) => t.length < 90 && /^(creating|generating|rendering|making|drawing|working on).*(image|picture|video|gif|artwork)?[.…]*$/i.test(t));
+    return lines.some((t) => t.length < 90 && /^(creating|generating|rendering|making|drawing|working on).*(image|picture|video|gif|artwork)[.…]*$/i.test(t));
   }
 
   async function waitFor(fn, timeoutMs, stepMs = 250) {
@@ -1783,7 +1816,7 @@ function airtProviderForHost(host) {
       const wantsMedia = slowMedia || mode === "image";
       let lastSig = "";
       let lastText = "";
-      let stableTicks = 0;
+      let stableSince = Date.now();
       let emptyTicks = 0;
       let sawGenerating = false;
       let mediaGraceUntil = 0;
@@ -1796,8 +1829,9 @@ function airtProviderForHost(host) {
         if (runState.stopped) break;
         tick += 1;
         if (tick % 10 === 0) { try { const b = lastTurn(); if (b) b.scrollIntoView({ block: "end" }); } catch (e) {} }
-        const generating = isGenerating();
-        if (generating) { sawGenerating = true; mediaGraceUntil = 0; }
+        const gen = generatingSignal(wantsMedia);
+        const generating = gen.active;
+        if (generating) { sawGenerating = true; if (!gen.media) mediaGraceUntil = 0; }
         const fresh = isFresh();
         // Best of DOM and stream: the stream usually leads, the DOM is
         // formatted and catches what the parser missed.
@@ -1806,7 +1840,7 @@ function airtProviderForHost(host) {
         const sig = t + "|" + media.length + "|" + mediaSig(media);
         if (sig !== lastSig) {
           lastSig = sig;
-          stableTicks = 0;
+          stableSince = Date.now();
           if (t !== lastText) {
             lastText = t;
             partialText = t;
@@ -1814,9 +1848,9 @@ function airtProviderForHost(host) {
           }
           continue;
         }
-        if (!t && !media.length && !runState.stream.media.size && !generating) {
+        if (!t && !media.length && !runState.stream.media.size) {
           emptyTicks += 1;
-          const emptyNeed = wantsMedia ? Math.max(slowMedia ? 300 : 180, mediaGraceMs / 1000) : 180;
+          const emptyNeed = wantsMedia ? Math.max(slowMedia ? 300 : 180, mediaGraceMs / 1000) : generating ? 300 : 180;
           if (emptyTicks >= emptyNeed) {
             exitReason = "empty";
             break;
@@ -1824,14 +1858,21 @@ function airtProviderForHost(host) {
           continue;
         }
         emptyTicks = 0;
-        if (generating) continue;
-        stableTicks += 1;
-        // The site's own stream ending, with text in hand and nothing still
-        // generating, is a stronger finish signal than text stability alone.
-        const streamDone = runState.stream.ended && !!runState.stream.text;
-        const need = streamDone ? 1 : wantsMedia && media.length ? 4 : sawGenerating ? 3 : 12;
-        const finished = replyFinished(lastResponseEl()) && stableTicks >= 1;
-        if (finished || stableTicks >= need) {
+        // Completion is decided on stable time, never gated outright by a
+        // generating signal: stale stop/spinner markup in a hidden tab
+        // must not pin a finished answer at "Writing..." (see
+        // RTStream.completionDecision). Any text/media change above reset
+        // stableSince, so live streaming is never truncated.
+        const decide = streamApi() && streamApi().completionDecision;
+        const verdict = decide ? decide({
+          hasContent: !!(t || media.length || runState.stream.media.size),
+          stableMs: Date.now() - stableSince,
+          generating, strongGenerating: gen.strong,
+          streamEnded: runState.stream.ended, streamActive: runState.stream.active > 0,
+          finishedSign: replyFinished(lastResponseEl()),
+          wantsMedia, hasMedia: media.length > 0, sawGenerating,
+        }) : { finish: false };
+        if (verdict.finish) {
           // Words done is not media done: in image/video/GIF mode, keep
           // waiting for the media itself for a grace period after the site
           // stops generating, instead of returning text-only.
@@ -1839,7 +1880,8 @@ function airtProviderForHost(host) {
             if (!mediaGraceUntil) mediaGraceUntil = Date.now() + mediaGraceMs;
             if (Date.now() < mediaGraceUntil) continue;
           }
-          exitReason = finished ? "finished" : streamDone ? "stream" : "stable";
+          if (verdict.warning) warnings.push(P.name + " still looked busy, but the answer had stopped changing, so Roundtable took it as finished. Open the chat there to check.");
+          exitReason = verdict.reason;
           break;
         }
       }
@@ -1954,30 +1996,40 @@ function airtProviderForHost(host) {
       }
       const wantsMedia = mode === "image" || mode === "video" || mode === "gif";
       const deadline = Date.now() + (mode === "video" || mode === "gif" ? 20 : 12) * 60 * 1000;
-      let lastSig = "", stableTicks = 0, emptyTicks = 0, sawGenerating = false;
+      let lastSig = "", stableSince = Date.now(), emptyTicks = 0, sawGenerating = false;
       while (Date.now() < deadline && !runState.stopped) {
         await Promise.race([sleep(1000), runState.stopPromise]);
         if (runState.stopped) break;
-        const generating = isGenerating();
+        const gen = generatingSignal(wantsMedia);
+        const generating = gen.active;
         if (generating) sawGenerating = true;
         const t = best();
         const media = matched() ? replyMedia() : [];
         const sig = t + "|" + media.length;
         if (sig !== lastSig) {
-          lastSig = sig; stableTicks = 0;
+          lastSig = sig; stableSince = Date.now();
           if (t) report("progress", { jobId, status: "writing", text: t, warning: warn() });
           continue;
         }
-        if (!t && !media.length && !generating) {
+        if (!t && !media.length) {
           emptyTicks += 1;
-          if (emptyTicks >= (wantsMedia ? 180 : 90)) break;
+          if (emptyTicks >= (wantsMedia ? 180 : generating ? 180 : 90)) break;
           continue;
         }
         emptyTicks = 0;
-        if (generating) continue;
-        stableTicks += 1;
-        const need = runState.stream.ended && runState.stream.text ? 1 : sawGenerating ? 3 : 6;
-        if ((replyFinished(lastResponseEl()) && stableTicks >= 1) || stableTicks >= need) break;
+        const decide = streamApi() && streamApi().completionDecision;
+        const verdict = decide ? decide({
+          hasContent: !!(t || media.length),
+          stableMs: Date.now() - stableSince,
+          generating, strongGenerating: gen.strong,
+          streamEnded: runState.stream.ended, streamActive: runState.stream.active > 0,
+          finishedSign: replyFinished(lastResponseEl()),
+          wantsMedia, hasMedia: media.length > 0, sawGenerating,
+        }) : { finish: false };
+        if (verdict.finish) {
+          if (verdict.warning) warnings.push(P.name + " still looked busy, but the answer had stopped changing, so Roundtable took it as finished. Open the chat there to check.");
+          break;
+        }
       }
       const text = best();
       const raw = mergedRawMedia(runState, matched() ? replyMedia() : []);
