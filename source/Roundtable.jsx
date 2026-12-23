@@ -863,12 +863,15 @@ class Relay {
     const [connBusy, setConnBusy] = useState({})
     const [tabFor, setTabFor] = useState({})
     const [compareFor, setCompareFor] = useState({}) // runId -> side-by-side columns
+    const [moreFor, setMoreFor] = useState({}) // runId -> Analyse/More expanded (secondary actions hidden by default)
     const [versionFor, setVersionFor] = useState({}) // "runId:provider" -> version index shown (absent = latest)
     const [selection, setSelection] = useState(null) // {runId, provider, text} selected answer text
     const [chatSearch, setChatSearch] = useState("")
     const [renaming, setRenaming] = useState(null) // {id, value}
     const [contextOpen, setContextOpen] = useState(false)
     const [deleted, setDeleted] = useState({ chats: {}, projects: {}, runs: {} }) // tombstones for sync
+    useEffect(() => { if (!contextOpen) return; const id = setTimeout(() => setContextOpen(false), 6000); return () => clearTimeout(id) }, [contextOpen])
+    useEffect(() => { if (!selection) return; const id = setTimeout(() => setSelection(null), 12000); const onSel = () => { const t = typeof window !== "undefined" && window.getSelection ? String(window.getSelection()).trim() : ""; if (!t) setSelection(null) }; document.addEventListener("selectionchange", onSel); return () => { clearTimeout(id); document.removeEventListener("selectionchange", onSel) } }, [selection])
     const deletedRef = useRef(deleted)
     deletedRef.current = deleted
     const logQueue = useRef(Promise.resolve())
@@ -3018,8 +3021,7 @@ class Relay {
                 if (q.endsWith("?") && q.length > 12 && q.length < 110 && chips.indexOf(q) < 0) chips.push(q)
             })
         })
-        ;["Give a concrete example", "Make it shorter", "What are the risks?"].forEach((q) => { if (chips.length < 3) chips.push(q) })
-        return chips.slice(0, 3)
+return chips.slice(0, 2)
     }
     const askAboutSelection = (to) => {
         if (!selection) return
@@ -3480,6 +3482,7 @@ class Relay {
                     onMouseUp={() => {
                         const sel = typeof window !== "undefined" && window.getSelection ? String(window.getSelection()).trim() : ""
                         if (sel.length > 3) setSelection({ runId: run.id, provider: t, text: sel })
+                        else setSelection(null)
                     }}
                     style={{
                         padding: "14px 16px 10px",
@@ -3592,16 +3595,13 @@ class Relay {
                             {STATUS_LABEL[r.status]}
                         </span>
                     )}
-                    {r.contextNote && <span style={{ color: C.faint }} title="What context this AI was sent with your request">{"· " + r.contextNote.replace(/^Context: /, "")}</span>}
-                    {r.projectHome && r.projectHome.status === "plain" && <span style={{ color: C.faint }}>{"· plain chat (project unavailable)"}</span>}
-                    {run.projectId && r.status === "done" && (
-                        <span style={{ color: r.logError ? C.muted : C.faint }}>
-                            {r.logError
-                                ? "· Not saved to the log: " + r.logError
-                                : r.logged
-                                  ? "· Saved to the project log"
-                                  : "· Saving to the project log…"}
-                        </span>
+                    {(() => {
+                        const plain = r.projectHome && r.projectHome.status === "plain"
+                        const note = plain ? "plain chat" : (r.contextNote || "").replace(/^Context: /, "").replace(/ · \d+ turns?/, "")
+                        return note ? <span style={{ color: C.faint }} title="What context this AI was sent">{"· " + note}</span> : null
+                    })()}
+                    {run.projectId && r.status === "done" && r.logError && (
+                        <span style={{ color: C.muted }}>{"· Not saved to the log: " + r.logError}</span>
                     )}
                     {run.projectId && r.logError && (
                         <button className="airt-btn" style={smallBtn} onClick={() => updateResult(run.id, t, { logError: undefined })}>
@@ -3631,9 +3631,6 @@ class Relay {
                         </button>
                     )}
                 </div>
-                {logLine && r.logged && (
-                    <div style={{ padding: "0 16px 12px", fontSize: 12, color: C.faint, lineHeight: 1.5 }}>{"Log: " + logLine}</div>
-                )}
                 {isTerminal(r.status) && (!!text || (!!r.media && r.media.length > 0) || !!link || canFetch) && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "6px 14px 14px" }}>
                         {canFetch && (
@@ -3680,22 +3677,20 @@ class Relay {
                             </span>
                         )}
                         {!!text && r.status === "done" && (
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: "auto" }}>
-                                <span style={{ fontSize: 12, color: C.faint, marginRight: 4 }}>Review with</span>
-                                {(reachable ? PROVIDERS.filter((p) => p.id !== t && !offline(p.id)) : []).map((p) => (
-                                    <button
-                                        key={p.id}
-                                        className="airt-btn airt-icon"
-                                        style={{ ...smallBtn, padding: 0, width: 40, height: 40, minHeight: 40, borderRadius: 999 }}
-                                        onClick={() => relay(run, t, p.id)}
-                                        title={"Ask " + p.name + " to review this answer"}
-                                        aria-label={"Ask " + p.name + " to review this answer"}
-                                    >
-                                        <AiLogo id={p.id} size={15} />
-                                    </button>
-                                ))}
-                            </span>
+                            <button className="airt-btn" style={{ ...smallBtn, marginLeft: "auto", background: moreFor[run.id] ? C.accentBg : undefined }} aria-expanded={!!moreFor[run.id]} onClick={() => setMoreFor((m) => ({ ...m, [run.id]: !m[run.id] }))} title="Review, compare and follow-up options">
+                                {moreFor[run.id] ? "Less" : "Analyse"}
+                            </button>
                         )}
+                    </div>
+                )}
+                {moreFor[run.id] && !!text && r.status === "done" && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "0 14px 14px" }}>
+                        <span style={{ fontSize: 12, color: C.faint, marginRight: 2 }}>Review with</span>
+                        {(reachable ? PROVIDERS.filter((p) => p.id !== t && !offline(p.id)) : []).map((p) => (
+                            <button key={p.id} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => { setMoreFor((m) => ({ ...m, [run.id]: false })); relay(run, t, p.id) }} title={"Ask " + p.name + " to review this answer"} aria-label={"Ask " + p.name + " to review this answer"}>
+                                <AiLogo id={p.id} size={15} />
+                            </button>
+                        ))}
                     </div>
                 )}
             </div>
@@ -3759,7 +3754,7 @@ class Relay {
                     </div>
                 </div>
                 <div style={{ background: C.surface, borderRadius: 22, minWidth: 0, overflow: "hidden", boxShadow: C.shadow }}>
-                    {(many || canAsk) && (
+                    {many && (
                         <div
                             role="tablist"
                             className="airt-scroll airt-noscroll"
@@ -3892,26 +3887,34 @@ class Relay {
                     {(() => {
                         const doneTargets = run.targets.filter((t) => run.results[t] && run.results[t].status === "done" && shownText(run, t).trim())
                         const allTerminal = run.targets.every((t) => run.results[t] && isTerminal(run.results[t].status))
-                        if (!allTerminal) return null
+                        if (!allTerminal || !moreFor[run.id]) return null
                         return (
                             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "0 14px 14px" }}>
                                 {doneTargets.length >= 2 && (
                                     <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                                         <span style={{ fontSize: 12, color: C.faint, marginRight: 2 }}>Agree / differ via</span>
                                         {doneTargets.filter((t) => !offline(t)).map((t) => (
-                                            <button key={t} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => synthesise(run, t)} title={"Ask " + NAME[t] + " where these answers agree and differ"} aria-label={"Synthesis by " + NAME[t]}><AiLogo id={t} size={15} /></button>
+                                            <button key={t} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => { setMoreFor((m) => ({ ...m, [run.id]: false })); synthesise(run, t) }} title={"Ask " + NAME[t] + " where these answers agree and differ"} aria-label={"Synthesis by " + NAME[t]}><AiLogo id={t} size={15} /></button>
+                                        ))}
+                                    </span>
+                                )}
+                                {!many && canAsk && (
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                        <span style={{ fontSize: 12, color: C.faint, marginRight: 2 }}>Also ask</span>
+                                        {others.map((p) => (
+                                            <button key={p.id} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => { setMoreFor((m) => ({ ...m, [run.id]: false })); askAnother(run, p.id) }} title={"Ask " + p.name + " the same thing"} aria-label={"Ask " + p.name + " the same thing"}><AiLogo id={p.id} size={15} /></button>
                                         ))}
                                     </span>
                                 )}
                                 {doneTargets.length >= 1 && followUpChips(run).map((q) => (
-                                    <button key={q} className="airt-btn" style={{ ...smallBtn, borderRadius: 999 }} onClick={() => { setPrompt(q); if (composerRef.current) composerRef.current.focus() }} title="Use as follow-up">{q}</button>
+                                    <button key={q} className="airt-btn" style={{ ...smallBtn, borderRadius: 999 }} onClick={() => { setMoreFor((m) => ({ ...m, [run.id]: false })); setPrompt(q); if (composerRef.current) composerRef.current.focus() }} title="Use as follow-up">{q}</button>
                                 ))}
                             </div>
                         )
                     })()}
                     {selection && selection.runId === run.id && (
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "0 14px 14px" }}>
-                            <span style={{ fontSize: 12, color: C.muted }}>Selected text — ask</span>
+                            <span style={{ fontSize: 12, color: C.muted }}>Ask about selection</span>
                             {PROVIDERS.filter((x) => x.id !== selection.provider && !offline(x.id)).map((x) => (
                                 <button key={x.id} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => askAboutSelection(x.id)} title={"Ask " + x.name + " about the selected text"} aria-label={"Ask " + x.name + " about selected text"}><AiLogo id={x.id} size={15} /></button>
                             ))}
