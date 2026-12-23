@@ -858,6 +858,15 @@ class Relay {
     const [connectors, setConnectors] = useState({})
     const [connBusy, setConnBusy] = useState({})
     const [tabFor, setTabFor] = useState({})
+    const [compareFor, setCompareFor] = useState({}) // runId -> side-by-side columns
+    const [versionFor, setVersionFor] = useState({}) // "runId:provider" -> version index shown (absent = latest)
+    const [selection, setSelection] = useState(null) // {runId, provider, text} selected answer text
+    const [chatSearch, setChatSearch] = useState("")
+    const [renaming, setRenaming] = useState(null) // {id, value}
+    const [contextOpen, setContextOpen] = useState(false)
+    const [deleted, setDeleted] = useState({ chats: {}, projects: {}, runs: {} }) // tombstones for sync
+    const deletedRef = useRef(deleted)
+    deletedRef.current = deleted
     const logQueue = useRef(Promise.resolve())
     const projectsRef = useRef([])
     const pendingRef = useRef({})
@@ -1089,6 +1098,7 @@ class Relay {
             setRelayNote({ kind: setup.cfg ? "ok" : "error", text })
             setAnnounce(text)
         }
+        if (s.deleted && typeof s.deleted === "object") setDeleted({ chats: s.deleted.chats || {}, projects: s.deleted.projects || {}, runs: s.deleted.runs || {} })
         if (typeof s.hostMode === "boolean") setHostMode(s.hostMode)
         if (s.mode && MODES.some((m) => m.id === s.mode)) setMode(s.mode)
         if (s.modePicks && typeof s.modePicks === "object") setModePicks(s.modePicks)
@@ -1157,6 +1167,7 @@ class Relay {
             syncOn,
             syncRepo,
             connectors,
+            deleted,
         }
         if (!saveStore(store)) {
             // Browser storage is full: shed older history and retry, and say so.
@@ -1192,6 +1203,7 @@ class Relay {
         syncOn,
         syncRepo,
         connectors,
+        deleted,
     ])
     useEffect(() => {
         if (!loaded || !relayReady) {
@@ -1572,6 +1584,7 @@ class Relay {
                             text: "",
                             model: modelFor(t),
                             seen: seenAt[t],
+                            contextNote: perTarget && perTarget[t] ? perTarget[t].contextNote : undefined,
                             throughAt: opts && opts.through ? opts.through[t] : undefined,
                             plannedAt: (opts && opts.plannedAt) || undefined,
                         }
@@ -1593,7 +1606,15 @@ class Relay {
                               : {
                                     ...r,
                                     targets: r.targets.concat(targets.filter((t) => r.targets.indexOf(t) < 0)),
-                                    results: { ...r.results, ...results },
+                                    results: {
+                                        ...r.results,
+                                        ...Object.fromEntries(
+                                            Object.entries(results).map(([t, v]) => [
+                                                t,
+                                                r.results[t] && r.results[t].versions ? { ...v, versions: r.results[t].versions } : v,
+                                            ]),
+                                        ),
+                                    },
                                 },
                       )
                     : prev.concat([
@@ -2431,9 +2452,29 @@ class Relay {
     const pullAndMerge = async (repo) => {
         const state = await pullSync(ghToken, repo)
         if (!state) return false
-        if (Array.isArray(state.chats)) setChatsNow((cs) => mergeChats(cs, state.chats))
+        const tomb = { chats: {}, projects: {}, runs: {} }
+        ;["chats", "projects", "runs"].forEach((k) => {
+            const a = (deletedRef.current && deletedRef.current[k]) || {}
+            const b = (state.deleted && state.deleted[k]) || {}
+            Object.keys({ ...a, ...b }).forEach((id) => (tomb[k][id] = Math.max(a[id] || 0, b[id] || 0)))
+        })
+        setDeleted(tomb)
+        deletedRef.current = tomb
+        if (Array.isArray(state.projects)) {
+            const byId = {}
+            projectsRef.current.forEach((x) => (byId[x.id] = x))
+            state.projects.forEach((x) => {
+                if (!x || !x.id || (tomb.projects[x.id] && tomb.projects[x.id] >= (x.updatedAt || x.createdAt || 0))) return
+                if (!byId[x.id] || (x.updatedAt || 0) >= (byId[x.id].updatedAt || 0)) byId[x.id] = x
+            })
+            const mergedProjects = Object.values(byId).filter((x) => !(tomb.projects[x.id] && tomb.projects[x.id] >= (x.updatedAt || x.createdAt || 0)))
+            projectsRef.current = mergedProjects
+            setProjects(mergedProjects)
+        }
+        if (Array.isArray(state.chats))
+            setChatsNow((cs) => mergeChats(cs, state.chats).filter((c) => !(tomb.chats[c.id] && tomb.chats[c.id] >= (c.updatedAt || c.createdAt || 0))))
         if (Array.isArray(state.runs)) {
-            const merged = mergeSyncRuns(runsRef.current, state.runs)
+            const merged = mergeSyncRuns(runsRef.current, state.runs).filter((r) => !(tomb.runs[r.id] && tomb.runs[r.id] >= (r.at || 0)))
             runsRef.current = merged
             setRuns(merged)
             syncSkipRef.current = true
@@ -2488,7 +2529,7 @@ class Relay {
                 if (!m.data && found[m.id]) m.data = found[m.id]
             })
         }
-        const state = { version: 1, updatedAt: Date.now(), chats: chatsRef.current, runs: savedRunsShape(runsRef.current) }
+        const state = { version: 2, updatedAt: Date.now(), chats: chatsRef.current, projects: projectsRef.current, deleted: deletedRef.current, runs: savedRunsShape(runsRef.current) }
         return pushSync(ghToken, repo, { state, media: media.filter((m) => m.data) })
     }
     const syncNow = async (enable) => {
@@ -2552,7 +2593,7 @@ class Relay {
         }, 8000)
         return () => clearTimeout(timer)
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [loaded, syncOn, ghToken, syncRepo, runs, chats])
+    }, [loaded, syncOn, ghToken, syncRepo, runs, chats, projects, deleted])
     // Repo writes run one at a time, in order.
     const queue = (job) => {
         logQueue.current = logQueue.current.then(job).catch(() => {})
@@ -2608,6 +2649,7 @@ class Relay {
         const count = proj ? entryCount(proj) : 0
         const scale = isRemote ? 0.5 : 1 // relay messages are small: halve context from the phone
         const mediaMode = runMode === "image" || runMode === "video" || runMode === "gif"
+        const referencesEarlier = /\b(previous|above|earlier|that|same|again|version|it)\b/i.test(body)
         targets.forEach((t) => {
             const site = ch && ch.site ? ch.site[t] : null
             const url = chatLink(site && site.url, t)
@@ -2618,18 +2660,40 @@ class Relay {
                 if (site && site.throughAt && (r.at || 0) <= site.throughAt) return false
                 return true
             })
-            const logCtx = proj ? contextFor(proj.log, resume ? (site && site.seen) || 0 : null, Math.round(7000 * scale)) : ""
-            const transcriptLimit = Math.round((mediaMode ? 3000 : proj ? (resume ? 8000 : 7000) : resume ? 8000 : 12000) * scale)
-            const transcript = resume
-                ? missing.length
-                    ? chatContext(missing, { limit: transcriptLimit, title: ch && ch.title, mode: runMode, delta: true })
-                    : ""
-                : chatContext(history, { limit: transcriptLimit, title: ch && ch.title, mode: runMode })
+            // Context hygiene (basic, pending Lalitya's contextual logic):
+            // resume = only unseen delta; fresh = capped log + concise
+            // transcript (other AIs as short outcomes, in chatContext);
+            // media = brief only, no transcript/log unless referenced.
+            let logCtx = ""
+            let transcript = ""
+            let contextNote = "Context: current request only"
+            if (mediaMode) {
+                const brief = proj && proj.brief ? proj.brief.replace(/\s+/g, " ").trim().slice(0, 300) : ""
+                if (brief) logCtx = "Project note (background only): " + brief
+                if (referencesEarlier && history.length)
+                    transcript = chatContext(history.slice(-1), { limit: Math.round(1200 * scale), mode: runMode, forProvider: t })
+                contextNote = "Context: " + (transcript ? "last turn + " : "") + (brief ? "project note" : "image brief only")
+            } else {
+                const seenCount = site && typeof site.seen === "number" ? site.seen : count
+                logCtx = proj ? contextFor(proj.log, resume ? seenCount : null, Math.round((resume ? 2500 : 3500) * scale)) : ""
+                const transcriptLimit = Math.round((proj ? (resume ? 5000 : 6000) : resume ? 5000 : 8000) * scale)
+                transcript = resume
+                    ? missing.length
+                        ? chatContext(missing, { limit: transcriptLimit, title: ch && ch.title, mode: runMode, delta: true, forProvider: t })
+                        : ""
+                    : chatContext(history, { limit: transcriptLimit, title: ch && ch.title, mode: runMode, forProvider: t })
+                const bits = []
+                if (resume) bits.push("continuing its chat")
+                if (logCtx) bits.push(proj ? "project log" : "log")
+                if (transcript) bits.push((resume ? missing.length : history.length) + " turn" + ((resume ? missing.length : history.length) === 1 ? "" : "s"))
+                contextNote = "Context: " + (bits.length ? bits.join(" · ") : "current request only")
+            }
             const blocks = [logCtx, transcript].filter(Boolean)
             perTarget[t] = {
-                prompt: (blocks.length ? blocks.join("\n\n---\n\n") + "\n\n---\n\n" : "") + base + (proj ? LOG_ASK : ""),
+                prompt: (blocks.length ? blocks.join("\n\n---\n\n") + "\n\n---\n\n" : "") + base + (proj && !mediaMode ? LOG_ASK : ""),
                 chatUrl: resume ? url : "",
                 newChat: !resume,
+                contextNote,
             }
             seen[t] = count
             through[t] = typeof o.throughAt === "number" ? o.throughAt : plannedAt
@@ -2668,6 +2732,8 @@ class Relay {
         if (narrow) setNavOpen(false)
     }
     const removeChat = (c) => {
+        const at = Date.now()
+        setDeleted((d) => ({ ...d, chats: { ...d.chats, [c.id]: at }, runs: { ...d.runs, ...Object.fromEntries(runsRef.current.filter((r) => r.threadId === c.id).map((r) => [r.id, at])) } }))
         setChatsNow((cs) => cs.filter((x) => x.id !== c.id))
         setRuns((rs) => rs.filter((r) => r.threadId !== c.id))
         if (activeChat === c.id) setActiveChat("")
@@ -2850,6 +2916,47 @@ class Relay {
             historyRuns: historyFor(run.threadId, run.at, run.id),
             throughAt: run.at,
         })
+    }
+
+    // P1: synthesis — one chosen AI compares the labelled answers.
+    const synthesise = (run, to) => {
+        const done = run.targets.filter((t) => run.results[t] && run.results[t].status === "done" && shownText(run, t).trim())
+        if (done.length < 2) return
+        const body =
+            "Compare these answers to my question. Say where they agree, where they differ, and which parts are strongest. Do not invent new facts.\n\nQuestion: " +
+            (run.body || run.shown) +
+            done.map((t) => "\n\n--- " + NAME[t] + " ---\n" + shownText(run, t).slice(0, 2500)).join("")
+        const { ch } = runContext(run)
+        queueOrSend({ kind: "synthesis", body, shown: "Synthesis · agree / differ", mode: "chat", targets: [to], files: [], threadId: run.threadId || "", chat: ch, projectId: run.projectId || "", appendTo: run.id, historyRuns: [], throughAt: run.at })
+    }
+    // P1: regenerate keeps the old answer as a version (1/N carousel).
+    const regenerate = (run, t) => {
+        const r = run.results[t]
+        if (!r || isBusy(r.status)) return
+        setRuns((prev) => prev.map((x) => x.id !== run.id ? x : { ...x, results: { ...x.results, [t]: { ...r, versions: (r.versions || []).concat([{ text: r.text || "", media: r.media || [], citations: r.citations || [], at: Date.now() }]) } } }))
+        setVersionFor((m) => { const n = { ...m }; delete n[run.id + ":" + t]; return n })
+        const { ch } = runContext(run)
+        queueOrSend({ kind: "regen", body: run.body || run.shown, shown: run.shown, mode: run.mode || "chat", targets: [t], files: [], threadId: run.threadId || "", chat: ch, projectId: run.projectId || "", appendTo: run.id, historyRuns: historyFor(run.threadId, run.at, run.id), throughAt: run.at })
+    }
+    const followUpChips = (run) => {
+        const chips = []
+        run.targets.forEach((t) => {
+            const text = shownText(run, t) || ""
+            text.split("\n").forEach((line) => {
+                const q = line.replace(/^[-*#>\s]+/, "").trim()
+                if (q.endsWith("?") && q.length > 12 && q.length < 110 && chips.indexOf(q) < 0) chips.push(q)
+            })
+        })
+        ;["Give a concrete example", "Make it shorter", "What are the risks?"].forEach((q) => { if (chips.length < 3) chips.push(q) })
+        return chips.slice(0, 3)
+    }
+    const askAboutSelection = (to) => {
+        if (!selection) return
+        const run = runsRef.current.find((r) => r.id === selection.runId)
+        if (!run) return
+        const { ch } = runContext(run)
+        queueOrSend({ kind: "selection", body: "About this part of " + NAME[selection.provider] + "'s answer:\n\n\u201c" + selection.text.slice(0, 1500) + "\u201d\n\nExplain it, check it, and improve it if needed.", shown: "Ask " + NAME[to] + " about selected text", mode: "chat", targets: [to], files: [], threadId: run.threadId || "", chat: ch, projectId: run.projectId || "", appendTo: run.id, historyRuns: [], throughAt: run.at })
+        setSelection(null)
     }
 
     // Rewrites chats/<chat>.md in the project's repo from what's on screen.
@@ -3082,6 +3189,8 @@ class Relay {
     }
     // Takes a project out of Roundtable. Its GitHub repo is left as it is.
     const removeProject = (proj) => {
+        const at = Date.now()
+        setDeleted((d) => ({ ...d, projects: { ...d.projects, [proj.id]: at }, chats: { ...d.chats, ...Object.fromEntries(chatsRef.current.filter((c) => c.projectId === proj.id).map((c) => [c.id, at])) }, runs: { ...d.runs, ...Object.fromEntries(runsRef.current.filter((r) => r.projectId === proj.id).map((r) => [r.id, at])) } }))
         setProjectsNow((ps) => ps.filter((p) => p.id !== proj.id))
         setRuns((rs) => rs.filter((r) => r.projectId !== proj.id))
         setChatsNow((cs) => cs.filter((c) => c.projectId !== proj.id))
@@ -3282,7 +3391,10 @@ class Relay {
     const renderResult = (run, t) => {
         const r = run.results[t]
         if (!r) return null
-        const text = shownText(run, t)
+        const versions = r.versions || []
+        const vIdx = versionFor[run.id + ":" + t]
+        const viewingOld = typeof vIdx === "number" && versions[vIdx]
+        const text = viewingOld ? (run.projectId ? splitLogLine(versions[vIdx].text || "").text : versions[vIdx].text || "") : shownText(run, t)
         const logLine = run.projectId ? splitLogLine(r.text).log : ""
         const link = chatLink(r.chatUrl, t)
         // Fetch again only where a re-read could help: an error, a warning,
@@ -3293,6 +3405,10 @@ class Relay {
         return (
             <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
                 <div
+                    onMouseUp={() => {
+                        const sel = typeof window !== "undefined" && window.getSelection ? String(window.getSelection()).trim() : ""
+                        if (sel.length > 3) setSelection({ runId: run.id, provider: t, text: sel })
+                    }}
                     style={{
                         padding: "14px 16px 10px",
                         fontSize: 15,
@@ -3326,7 +3442,7 @@ class Relay {
                 {text && r.status === "error" && r.error && (
                     <div style={{ padding: "0 16px 8px", fontSize: 12, color: C.red }}>{r.error}</div>
                 )}
-                {r.media && r.media.length > 0 && <MediaList media={r.media} chatUrl={link} onOpen={setViewing} />}
+                {(viewingOld ? versions[vIdx].media : r.media) && (viewingOld ? versions[vIdx].media : r.media).length > 0 && <MediaList media={viewingOld ? versions[vIdx].media : r.media} chatUrl={link} onOpen={setViewing} />}
                 {(!r.media || !r.media.some((m) => m.data)) &&
                     Array.isArray(r.generated) &&
                     r.generated.length > 0 &&
@@ -3355,7 +3471,7 @@ class Relay {
                         )
                     })()}
                 {r.warning && <div style={{ padding: "0 16px 8px", fontSize: 12, color: C.muted }}>{r.warning}</div>}
-                <CitationsRow citations={r.citations} />
+                <CitationsRow citations={viewingOld ? versions[vIdx].citations : r.citations} />
                 {fetchNote && isTerminal(r.status) && (
                     <div style={{ padding: "0 16px 8px", fontSize: 12, lineHeight: 1.5, color: C.muted }}>
                         {fetchNote}
@@ -3404,6 +3520,7 @@ class Relay {
                             {STATUS_LABEL[r.status]}
                         </span>
                     )}
+                    {r.contextNote && <span style={{ color: C.faint }} title="What context this AI was sent with your request">{"· " + r.contextNote.replace(/^Context: /, "")}</span>}
                     {run.projectId && r.status === "done" && (
                         <span style={{ color: r.logError ? C.muted : C.faint }}>
                             {r.logError
@@ -3478,6 +3595,16 @@ class Relay {
                             >
                                 {copiedKey === run.id + ":" + t ? "Copied" : "Copy"}
                             </button>
+                        )}
+                        {(r.status === "done" || r.status === "stopped" || r.status === "error") && (
+                            <button className="airt-btn" style={smallBtn} onClick={() => regenerate(run, t)} title={"Ask " + NAME[t] + " again; this answer is kept as a version"}>Regenerate</button>
+                        )}
+                        {versions.length > 0 && (
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 2, fontSize: 12, color: C.faint }}>
+                                <button className="airt-btn" style={{ ...smallBtn, padding: "4px 8px" }} aria-label="Previous version" onClick={() => setVersionFor((m) => ({ ...m, [run.id + ":" + t]: Math.max(0, (typeof vIdx === "number" ? vIdx : versions.length) - 1) }))}>‹</button>
+                                {(typeof vIdx === "number" ? vIdx + 1 : versions.length + 1) + "/" + (versions.length + 1)}
+                                <button className="airt-btn" style={{ ...smallBtn, padding: "4px 8px" }} aria-label="Next version" onClick={() => setVersionFor((m) => { const cur = typeof vIdx === "number" ? vIdx : versions.length; const n = { ...m }; if (cur + 1 >= versions.length) delete n[run.id + ":" + t]; else n[run.id + ":" + t] = cur + 1; return n })}>›</button>
+                            </span>
                         )}
                         {!!text && r.status === "done" && (
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: "auto" }}>
@@ -3628,8 +3755,13 @@ class Relay {
                                         </button>
                                     )
                                 })}
+                            {many && !narrow && (
+                                <button className="airt-btn" style={{ ...smallBtn, marginLeft: "auto", flexShrink: 0, background: compareFor[run.id] ? C.accentBg : undefined }} aria-pressed={!!compareFor[run.id]} onClick={() => setCompareFor((m) => ({ ...m, [run.id]: !m[run.id] }))} title="Answers side by side">
+                                    Compare
+                                </button>
+                            )}
                             {canAsk && (
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: "auto", flexShrink: 0 }}>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, marginLeft: many && !narrow ? 4 : "auto", flexShrink: 0 }}>
                                     <span style={{ fontSize: 12, color: C.faint, marginRight: 4 }}>{many ? "Add" : "Also ask"}</span>
                                     {others.map((p) => (
                                         <button
@@ -3670,13 +3802,50 @@ class Relay {
                             )}
                         </div>
                     )}
-                    <div
-                        role={many ? "tabpanel" : undefined}
-                        id={"rt-panel-" + run.id}
-                        aria-labelledby={many ? "rt-tab-" + run.id + "-" + active : undefined}
-                    >
-                        {renderResult(run, active)}
-                    </div>
+                    {many && compareFor[run.id] && !narrow ? (
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
+                            {run.targets.map((t) => (
+                                <div key={t} style={{ minWidth: 0 }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: 7, padding: "10px 16px 0", fontSize: 13, fontWeight: 600 }}><AiLogo id={t} size={16} />{NAME[t]}</div>
+                                    {renderResult(run, t)}
+                                </div>
+                            ))}
+                        </div>
+                    ) : (
+                        <div role={many ? "tabpanel" : undefined} id={"rt-panel-" + run.id} aria-labelledby={many ? "rt-tab-" + run.id + "-" + active : undefined}>
+                            {renderResult(run, active)}
+                        </div>
+                    )}
+                    {(() => {
+                        const doneTargets = run.targets.filter((t) => run.results[t] && run.results[t].status === "done" && shownText(run, t).trim())
+                        const allTerminal = run.targets.every((t) => run.results[t] && isTerminal(run.results[t].status))
+                        if (!allTerminal) return null
+                        return (
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "0 14px 14px" }}>
+                                {doneTargets.length >= 2 && (
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                        <span style={{ fontSize: 12, color: C.faint, marginRight: 2 }}>Agree / differ via</span>
+                                        {doneTargets.filter((t) => !offline(t)).map((t) => (
+                                            <button key={t} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => synthesise(run, t)} title={"Ask " + NAME[t] + " where these answers agree and differ"} aria-label={"Synthesis by " + NAME[t]}><AiLogo id={t} size={15} /></button>
+                                        ))}
+                                    </span>
+                                )}
+                                {doneTargets.length >= 1 && followUpChips(run).map((q) => (
+                                    <button key={q} className="airt-btn" style={{ ...smallBtn, borderRadius: 999 }} onClick={() => { setPrompt(q); if (composerRef.current) composerRef.current.focus() }} title="Use as follow-up">{q}</button>
+                                ))}
+                            </div>
+                        )
+                    })()}
+                    {selection && selection.runId === run.id && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", padding: "0 14px 14px" }}>
+                            <span style={{ fontSize: 12, color: C.muted }}>Selected text — ask</span>
+                            {PROVIDERS.filter((x) => x.id !== selection.provider && !offline(x.id)).map((x) => (
+                                <button key={x.id} className="airt-btn airt-icon" style={{ ...smallBtn, padding: 0, width: 36, height: 36, minHeight: 36, borderRadius: 999 }} onClick={() => askAboutSelection(x.id)} title={"Ask " + x.name + " about the selected text"} aria-label={"Ask " + x.name + " about selected text"}><AiLogo id={x.id} size={15} /></button>
+                            ))}
+                            <button className="airt-btn" style={smallBtn} onClick={() => { setPrompt("\u201c" + selection.text.slice(0, 300) + "\u201d\n\n"); setSelection(null); if (composerRef.current) composerRef.current.focus() }}>Quote in follow-up</button>
+                            <button className="airt-btn" style={smallBtn} onClick={() => setSelection(null)}>Dismiss</button>
+                        </div>
+                    )}
                 </div>
             </div>
         )
@@ -3801,8 +3970,10 @@ class Relay {
     }, [])
     // The side list: New chat, chats outside projects, then each project with its chats.
     const renderSideNav = () => {
-        const byRecent = (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
-        const loose = chats.filter((c) => !c.projectId || !projects.some((p) => p.id === c.projectId)).sort(byRecent)
+        const byRecent = (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+        const q = chatSearch.trim().toLowerCase()
+        const matches = (c) => !q || c.title.toLowerCase().includes(q) || runs.some((r) => r.threadId === c.id && ((r.body || r.shown || "").toLowerCase().includes(q) || Object.values(r.results || {}).some((v) => (v.text || "").toLowerCase().includes(q))))
+        const loose = chats.filter((c) => (!c.projectId || !projects.some((p) => p.id === c.projectId)) && matches(c)).sort(byRecent)
         const busyChat = (c) => runs.some((r) => r.threadId === c.id && r.targets.some((t) => r.results[t] && isBusy(r.results[t].status)))
         const row = (c) => {
             const on = chat && chat.id === c.id
@@ -3840,8 +4011,20 @@ class Relay {
                             }}
                         />
                     )}
+                    {renaming && renaming.id === c.id ? (
+                        <input
+                            autoFocus
+                            value={renaming.value}
+                            aria-label="Rename chat"
+                            onChange={(e) => setRenaming({ id: c.id, value: e.target.value })}
+                            onBlur={() => { const v = renaming.value.trim(); if (v) patchChat(c.id, (x) => ({ ...x, title: v.slice(0, 80), updatedAt: Date.now() })); setRenaming(null) }}
+                            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") setRenaming(null) }}
+                            style={{ flex: 1, minWidth: 0, background: C.surface, border: 0, borderRadius: 7, color: C.text, font: "inherit", padding: "6px 8px", outline: "none" }}
+                        />
+                    ) : (
                     <button
                         onClick={() => openChat(c)}
+                        onDoubleClick={() => setRenaming({ id: c.id, value: c.title })}
                         aria-current={on ? "page" : undefined}
                         style={{
                             flex: 1,
@@ -3861,6 +4044,8 @@ class Relay {
                     >
                         {c.title}
                     </button>
+                    )}
+                    <button className="airt-x" onClick={(e) => { e.stopPropagation(); patchChat(c.id, (x) => ({ ...x, pinned: !x.pinned, updatedAt: Date.now() })) }} aria-label={(c.pinned ? "Unpin " : "Pin ") + c.title} title={c.pinned ? "Unpin chat" : "Pin chat"} style={{ background: "transparent", border: 0, color: c.pinned ? C.accentSoft : C.faint, cursor: "pointer", width: 44, height: 36, flexShrink: 0, padding: 0, fontSize: 11, opacity: c.pinned || on ? 1 : 0 }}>{c.pinned ? "Pinned" : "Pin"}</button>
                     {busyChat(c) && <Block size={12} state="thinking" />}
                     {asking ? (
                         <button
@@ -4013,8 +4198,9 @@ class Relay {
                     </svg>
                     {project ? "New chat in " + project.name : "New chat"}
                 </button>
+                <input value={chatSearch} onChange={(e) => setChatSearch(e.target.value)} placeholder="Search chats" aria-label="Search chats" style={{ margin: "10px 2px 0", background: C.surface, border: 0, borderRadius: 10, color: C.text, font: "inherit", fontSize: 13, padding: "9px 12px", outline: "none", boxSizing: "border-box", width: "calc(100% - 4px)" }} />
                 {groupHead("Chats", () => startNewChat(""), "New chat outside a project")}
-                {loose.length === 0 && <div style={{ padding: "2px 10px", fontSize: 12, color: C.faint }}>No chats yet</div>}
+                {loose.length === 0 && <div style={{ padding: "2px 10px", fontSize: 12, color: C.faint }}>{q ? "No chats match" : "No chats yet"}</div>}
                 {loose.map(row)}
                 {groupHead(
                     "Projects",
@@ -4054,7 +4240,7 @@ class Relay {
                     </button>
                 )}
                 {projects.map((p) => {
-                    const list = chats.filter((c) => c.projectId === p.id).sort(byRecent)
+                    const list = chats.filter((c) => c.projectId === p.id && matches(c)).sort(byRecent)
                     const here = project && project.id === p.id
                     return (
                         <div key={p.id} style={{ display: "flex", flexDirection: "column", marginBottom: 4 }}>
@@ -5088,6 +5274,22 @@ class Relay {
                                     )}
                                 </div>
                             )}
+                            {activeTargets.length > 0 && (() => {
+                                const media = mode === "image" || mode === "video" || mode === "gif"
+                                const detail = activeTargets.map((t) => {
+                                    const site = chat && chat.site ? chat.site[t] : null
+                                    const resume = !!(site && chatLink(site.url, t))
+                                    return NAME[t] + ": " + (media ? "brief only" : resume ? "continuing its chat" + (project ? " + new log entries" : "") : project ? "project log + chat so far" : chat ? "chat so far" : "fresh")
+                                })
+                                return (
+                                    <div style={{ padding: "0 4px" }}>
+                                        <button className="airt-btn" style={{ ...smallBtn, borderRadius: 999 }} aria-expanded={contextOpen} onClick={() => setContextOpen((v) => !v)} title="What context each AI will receive">
+                                            {"Context: " + (media ? "brief only" : project ? project.name : chat ? "this chat" : "fresh") + " · " + activeTargets.map((t) => NAME[t]).join(", ")}
+                                        </button>
+                                        {contextOpen && <div style={{ fontSize: 12, color: C.muted, padding: "6px 4px 0", lineHeight: 1.6 }}>{detail.join("  ·  ")}</div>}
+                                    </div>
+                                )
+                            })()}
                             <textarea
                                 ref={composerRef}
                                 className="airt-input"
